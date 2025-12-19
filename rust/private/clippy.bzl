@@ -110,20 +110,7 @@ def get_clippy_ready_crate_info(target, aspect_ctx = None):
     else:
         return None
 
-def rust_clippy_action(
-        ctx,
-        clippy_executable = None,
-        process_wrapper = None,
-        crate_info = None,
-        config = None,
-        output = None,
-        success_marker = None,
-        cap_at_warnings = False,
-        extra_clippy_flags = [],
-        error_format = None,
-        clippy_diagnostics_file = None,
-        rust_toolchain = None,
-        clippy_toolchain = None):
+def rust_clippy_action(ctx, clippy_executable, crate_info, config, output = None, success_marker = None, cap_at_warnings = False, extra_clippy_flags = [], error_format = None, clippy_diagnostics_file = None):
     """Run clippy with the specified parameters.
 
     Clippy comes from `clippy_executable` when set, run from the `rust_toolchain`'s
@@ -135,9 +122,7 @@ def rust_clippy_action(
 
     Args:
         ctx (ctx): The aspect's context object. This function should not read ctx.attr, but it might read ctx.rule.attr
-        clippy_executable (File, optional): A `clippy-driver` to run instead of the one of the resolved
-            `clippy_toolchain`. It is the only input added for Clippy, so it must find `librustc_driver` itself.
-        process_wrapper (File): An executable process wrapper that can run clippy, usually @rules_rust//utils/process_wrapper
+        clippy_executable (File): The clippy executable to run
         crate_info (CrateInfo): The source crate information
         config (File): The clippy configuration file. Reference: https://doc.rust-lang.org/clippy/configuration.html#configuring-clippy
         output (File): The output file for clippy stdout/stderr. If None, no output will be captured
@@ -277,7 +262,7 @@ def rust_clippy_action(
     compile_inputs = depset([config], transitive = [compile_inputs])
 
     ctx.actions.run(
-        executable = process_wrapper,
+        executable = toolchain.process_wrapper,
         inputs = compile_inputs,
         outputs = outputs + [x for x in [clippy_diagnostics_file] if x],
         env = env,
@@ -334,9 +319,7 @@ def _clippy_aspect_impl(target, ctx):
     # Run clippy using the extracted function
     rust_clippy_action(
         ctx = ctx,
-        rust_toolchain = rust_toolchain,
-        clippy_toolchain = clippy_toolchain,
-        process_wrapper = ctx.executable._process_wrapper,
+        clippy_executable = toolchain.clippy_driver,
         crate_info = crate_info,
         config = ctx.file._config,
         output = clippy_out,
@@ -403,12 +386,6 @@ rust_clippy_aspect = aspect(
         ),
         "_per_crate_rustc_flag": attr.label(
             default = Label("//rust/settings:per_crate_rustc_flag"),
-        ),
-        "_process_wrapper": attr.label(
-            doc = "A process wrapper for running clippy on all platforms",
-            default = Label("//util/process_wrapper"),
-            executable = True,
-            cfg = "exec",
         ),
     },
     provides = [ClippyInfo],
