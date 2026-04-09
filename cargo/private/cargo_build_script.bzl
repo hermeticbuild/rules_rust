@@ -717,7 +717,7 @@ def _cargo_build_script_impl(ctx):
         ],
         inputs = depset(build_script_inputs, transitive = [runfiles_inputs]),
         mnemonic = "CargoBuildScriptRun",
-        progress_message = "Running Cargo build script %{label} (CargoBuildScriptRun)",
+        progress_message = "Running Cargo build script %{label}",
         env = env,
         toolchain = None,
         use_default_shell_env = use_default_shell_env,
