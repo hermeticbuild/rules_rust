@@ -236,6 +236,12 @@ py_pyo3_library = rule(
                 1,
             ],
         ),
+        "_stubgen": attr.label(
+            doc = "A binary used to generate pythons type stubs.",
+            cfg = "exec",
+            executable = True,
+            default = Label("//extensions/pyo3/private:stubgen"),
+        ),
     },
     toolchains = [PYO3_TOOLCHAIN],
 )
@@ -340,7 +346,8 @@ def pyo3_extension(
         crate_root = crate_root,
         data = data,
         deps = [
-            Label("//private:current_rust_pyo3_toolchain"),
+            Label("//extensions/pyo3/private:current_rust_pyo3_toolchain"),
+            Label("@rules_python//python/cc:current_py_cc_headers"),
         ] + deps,
         link_deps = link_deps,
         edition = edition,
