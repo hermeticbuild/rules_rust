@@ -697,6 +697,19 @@ def _depend_on_metadata(crate_info, depend_on_metadata = None):
 
     return crate_info.type in ("rlib", "lib")
 
+def get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_type):
+    if not cc_toolchain:
+        return depset()
+
+    if crate_type in ["dylib", "cdylib"]:
+        # For shared libraries we want to link C++ runtime library dynamically
+        # (for example libstdc++.so or libc++.so).
+        return cc_toolchain.dynamic_runtime_lib(feature_configuration = feature_configuration)
+
+    # For all other crate types we want to link C++ runtime library statically
+    # (for example libstdc++.a or libc++.a).
+    return cc_toolchain.static_runtime_lib(feature_configuration = feature_configuration)
+
 def collect_inputs(
         ctx,
         file,
@@ -713,7 +726,8 @@ def collect_inputs(
         depend_on_metadata = None,
         experimental_use_cc_common_link = False,
         include_link_flags = True,
-        force_link_inputs = False):
+        force_link_inputs = False,
+        runtime_libs = None):
     """Gather's the inputs and required input information for a rustc action
 
     Args:
@@ -739,6 +753,8 @@ def collect_inputs(
         include_link_flags (bool, optional): Whether to include flags like `-l` that instruct the linker to search for a library.
         force_link_inputs (bool, optional): Whether to collect linker inputs even when the crate type would
             normally be handled as a non-linking compile action.
+        runtime_libs (depset[File], optional): Runtime libraries from the C++ toolchain
+            selected for `crate_info.type`.
 
     Returns:
         tuple: A tuple: A tuple of the following items:
@@ -817,14 +833,8 @@ def collect_inputs(
     if hasattr(files, "macos_sdkroot"):
         nolinkstamp_compile_direct_inputs += files.macos_sdkroot
 
-    if not cc_toolchain:
-        runtime_libs = depset()
-    elif crate_info.type in ["dylib", "cdylib"]:
-        # For shared libraries we want to link C++ runtime library dynamically
-        # (for example libstdc++.so or libc++.so).
-        runtime_libs = cc_toolchain.dynamic_runtime_lib(feature_configuration = feature_configuration)
-    else:
-        runtime_libs = cc_toolchain.static_runtime_lib(feature_configuration = feature_configuration)
+    if runtime_libs == None:
+        runtime_libs = get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_info.type)
 
     if sysroot_files == None:
         toolchain_files = [toolchain.all_files]
@@ -1027,7 +1037,7 @@ def construct_arguments(
         error_format = None,
         allowed_unstable_rust_features = None,
         link_std_dylib = False,
-        bin_link_flags = None):
+        runtime_libs = None):
     """Builds an Args object containing common rustc flags
 
     Args:
@@ -1107,7 +1117,8 @@ def construct_arguments(
         error_format (str, optional): Error format to pass to the `--error-format` command line argument. If set to None, uses the "_error_format" entry in `attr`.
         allowed_unstable_rust_features (list, optional): List of unstable Rust language features allowed for this target.
         link_std_dylib (bool): Whether to dynamically link the Rust standard library using `--prefer-dynamic`.
-        bin_link_flags (File, optional): Binary-scoped build-script arguments, selected by `cargo_bin_name`.
+        runtime_libs (depset[File], optional): Runtime libraries from the C++ toolchain
+            selected for `crate_info.type`.
 
     Returns:
         tuple: A tuple of the following items
@@ -1409,7 +1420,17 @@ def construct_arguments(
                     compilation_mode = compilation_mode,
                     toolchain = toolchain,
                 )
-                rpaths = _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, crate_info.output, ctx.workspace_name)
+                rpath_runtime_libs = runtime_libs if crate_info.type in ["dylib", "cdylib"] else None
+                rpaths = _compute_rpaths(
+                    toolchain,
+                    output_dir,
+                    dep_info,
+                    use_pic,
+                    link_std_dylib,
+                    output_file = crate_info.output,
+                    workspace_name = ctx.workspace_name,
+                    dynamic_runtime_libs = rpath_runtime_libs,
+                )
             else:
                 rpaths = depset()
 
@@ -1464,6 +1485,7 @@ def construct_arguments(
             ld_is_direct_driver,
             include_link_flags = include_link_flags,
             link_libraries_as_link_args = link_libraries_as_link_args,
+            runtime_libs = runtime_libs,
         )
 
         # On macOS, set the dylib install name to @rpath/<basename> so that
@@ -1833,6 +1855,8 @@ def rustc_compile_action(
     if not cc_toolchain or not _are_linkstamps_supported(feature_configuration = feature_configuration):
         linkstamps = depset([])
 
+    runtime_libs = get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_info.type)
+
     # Determine if the build is currently running with --stamp
     stamp = is_stamping_enabled(attr)
 
@@ -1859,6 +1883,7 @@ def rustc_compile_action(
         lint_files = lint_files,
         stamp = stamp,
         experimental_use_cc_common_link = experimental_use_cc_common_link,
+        runtime_libs = runtime_libs,
     )
 
     compile_inputs_metadata = compile_inputs
@@ -1971,6 +1996,7 @@ def rustc_compile_action(
         always_use_param_file = toolchain._bootstrapping,
         allowed_unstable_rust_features = allowed_unstable_rust_features,
         link_std_dylib = link_std_dylib,
+        runtime_libs = runtime_libs,
     )
 
     args_metadata = None
@@ -2000,6 +2026,7 @@ def rustc_compile_action(
             require_explicit_unstable_features = require_explicit_unstable_features,
             allowed_unstable_rust_features = allowed_unstable_rust_features,
             link_std_dylib = link_std_dylib,
+            runtime_libs = runtime_libs,
         )
 
     env = dict(ctx.configuration.default_shell_env)
@@ -2254,6 +2281,10 @@ def rustc_compile_action(
                 ctx.actions.symlink(output = symlink, target_file = dylib)
                 outputs.append(symlink)
 
+    if cc_toolchain and crate_info.type in ["dylib", "cdylib"]:
+        transitive_runfiles.append(ctx.runfiles(
+            transitive_files = runtime_libs,
+        ))
     runfiles = runfiles.merge_all(transitive_runfiles)
 
     executable = crate_info.output if crate_info.type == "bin" or crate_info.is_test else None
@@ -2862,7 +2893,7 @@ def _process_build_scripts(
         depset(build_flags_files, transitive = [dep_info.link_search_path_files]),
     )
 
-def _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, output_file = None, workspace_name = ""):
+def _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, output_file = None, workspace_name = "", dynamic_runtime_libs = None):
     """Determine the artifact's rpaths relative to the bazel root for runtime linking of shared libraries.
 
     Args:
@@ -2873,6 +2904,8 @@ def _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, ou
         link_std_dylib (bool): If the current target should link the stdlib as a dynamic library.
         output_file (File): The output binary file, used for runfiles-tree RPATHs.
         workspace_name (str): The workspace name, used for runfiles-tree RPATHs.
+        dynamic_runtime_libs (depset[File], optional): Dynamic runtime libraries
+            from the C++ toolchain.
 
     Returns:
         depset: A set of relative paths from the output directory to each dependency
@@ -2889,6 +2922,8 @@ def _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, ou
         for lib in linker_input.libraries
         if _is_dylib(lib)
     ]
+    if dynamic_runtime_libs != None:
+        dylibs.extend(dynamic_runtime_libs.to_list())
 
     # Include std dylib if dylib linkage is enabled
     if link_std_dylib:
@@ -3275,7 +3310,8 @@ def _add_native_link_flags(
         compilation_mode,
         use_direct_link_driver,
         include_link_flags = True,
-        link_libraries_as_link_args = False):
+        link_libraries_as_link_args = False,
+        runtime_libs = None):
     """Adds linker flags for all dependencies of the current target.
 
     Args:
@@ -3292,6 +3328,8 @@ def _add_native_link_flags(
         include_link_flags (bool, optional): Whether to include flags like `-l` that instruct the linker to search for a library.
         link_libraries_as_link_args (bool, optional): Emit library search flags through linker args instead of
             rustc's `-lstatic`/`-ldylib` forms.
+        runtime_libs (depset[File], optional): Runtime libraries from the C++ toolchain
+            selected for `crate_type`.
     """
     if crate_type in ["lib", "rlib"]:
         return
@@ -3309,7 +3347,6 @@ def _add_native_link_flags(
         target_abi = toolchain.target_abi,
         use_direct_link_driver = use_direct_link_driver,
     )
-    dynamic_runtime_link_format = "-Clink-arg=-l%s" if link_libraries_as_link_args else "-ldylib=%s"
     static_runtime_link_format = "-Clink-arg=-l%s" if link_libraries_as_link_args else "-lstatic=%s"
 
     # TODO(hlopko): Remove depset flattening by using lambdas once we are on >=Bazel 5.0
@@ -3334,31 +3371,40 @@ def _add_native_link_flags(
     args.add_all(linkstamp_outs, format_each = "-Clink-args=%s")
 
     if cc_toolchain:
+        if runtime_libs == None:
+            fail("runtime_libs must be provided when linking {}".format(crate_type))
+
         if crate_type in ["dylib", "cdylib"]:
-            # For shared libraries we want to link C++ runtime library dynamically
-            # (for example libstdc++.so or libc++.so).
             args.add_all(
-                cc_toolchain.dynamic_runtime_lib(feature_configuration = feature_configuration),
+                runtime_libs,
                 map_each = _get_dirname,
                 format_each = "-Lnative=%s",
             )
             if include_link_flags:
-                args.add_all(
-                    cc_toolchain.dynamic_runtime_lib(feature_configuration = feature_configuration),
-                    map_each = get_lib_name,
-                    format_each = dynamic_runtime_link_format,
-                )
+                # rustc places `-ldylib` entries before Rust rlibs. With
+                # `--as-needed`, that can drop runtime libraries such as
+                # libunwind before libstd references them, so pass these as
+                # explicit linker args instead.
+                if toolchain.target_os == "windows" and not link_libraries_as_link_args:
+                    args.add_all(
+                        runtime_libs,
+                        map_each = get_lib_name,
+                        format_each = "-ldylib=%s",
+                    )
+                else:
+                    args.add_all(
+                        runtime_libs,
+                        format_each = "-Clink-arg=%s",
+                    )
         else:
-            # For all other crate types we want to link C++ runtime library statically
-            # (for example libstdc++.a or libc++.a).
             args.add_all(
-                cc_toolchain.static_runtime_lib(feature_configuration = feature_configuration),
+                runtime_libs,
                 map_each = _get_dirname,
                 format_each = "-Lnative=%s",
             )
             if include_link_flags:
                 args.add_all(
-                    cc_toolchain.static_runtime_lib(feature_configuration = feature_configuration),
+                    runtime_libs,
                     map_each = get_lib_name,
                     format_each = static_runtime_link_format,
                 )
