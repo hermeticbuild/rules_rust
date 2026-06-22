@@ -436,6 +436,7 @@ def _cargo_build_script_impl(ctx):
         list: A list containing a BuildInfo provider
     """
     script = ctx.executable.script
+    script_target = ctx.attr.script[0] if type(ctx.attr.script) == "list" else ctx.attr.script
     toolchain = find_toolchain(ctx)
     out_dir = ctx.actions.declare_directory(ctx.label.name + ".out_dir")
     env_out = ctx.actions.declare_file(ctx.label.name + ".env")
@@ -464,7 +465,7 @@ def _cargo_build_script_impl(ctx):
     # https://github.com/bazelbuild/bazel/issues/15486
     runfiles_dir, runfiles_inputs, runfiles_args = _create_runfiles_dir(
         ctx = ctx,
-        script = ctx.attr.script,
+        script = script_target,
         data_runfiles = ctx.attr.data_runfiles,
         retain_list = ctx.attr._cargo_manifest_dir_filename_suffixes_to_retain[BuildSettingInfo].value,
         workspace_name = workspace_name,
@@ -700,7 +701,7 @@ def _cargo_build_script_impl(ctx):
             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
                 build_script_inputs.append(dep_build_info.out_dir)
 
-    for dep_build_info in ctx.attr.script[DepInfo].transitive_build_infos.to_list():
+    for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
         build_script_inputs.append(dep_build_info.out_dir)
 
     experimental_symlink_execroot = ctx.attr._experimental_symlink_execroot[BuildSettingInfo].value or \
@@ -738,7 +739,7 @@ def _cargo_build_script_impl(ctx):
             runfiles_dir,
         ] + extra_output,
         tools = [
-            ctx.attr.script[DefaultInfo].files_to_run,
+            script_target[DefaultInfo].files_to_run,
             tools,
         ],
         inputs = depset(build_script_inputs, transitive = [runfiles_inputs]),
@@ -768,6 +769,27 @@ def _cargo_build_script_impl(ctx):
             **output_groups
         ),
     ]
+
+_COMPILATION_MODE = "//command_line_option:compilation_mode"
+
+def _cargo_build_script_compilation_mode_transition_impl(_settings, attr):
+    return {
+        _COMPILATION_MODE: attr.target_compilation_mode,
+    }
+
+_cargo_build_script_compilation_mode_transition = transition(
+    implementation = _cargo_build_script_compilation_mode_transition_impl,
+    inputs = [],
+    outputs = [_COMPILATION_MODE],
+)
+
+def _get_cargo_build_script_cfg():
+    build_script_cfg = config.exec()
+    if hasattr(build_script_cfg, "and_then"):
+        build_script_cfg = build_script_cfg.and_then(_cargo_build_script_compilation_mode_transition)
+    return build_script_cfg
+
+_cargo_build_script_cfg = _get_cargo_build_script_cfg()
 
 cargo_build_script = rule(
     doc = (
@@ -852,13 +874,18 @@ cargo_build_script = rule(
             doc = "The `rust_binary` build script target to run.",
             executable = True,
             mandatory = True,
-            cfg = "exec",
+            cfg = _cargo_build_script_cfg,
             providers = [rust_common.crate_info, DepInfo],
         ),
         "tools": attr.label_list(
             doc = "Tools required by the build script.",
             allow_files = True,
             cfg = "exec",
+        ),
+        "target_compilation_mode": attr.string(
+            doc = "The parent target's compilation mode.",
+            mandatory = True,
+            values = ["dbg", "fastbuild", "opt"],
         ),
         "use_cc_toolchain": attr.int(
             doc = dedent("""\
