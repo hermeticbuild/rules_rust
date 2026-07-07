@@ -2051,10 +2051,10 @@ def rustc_compile(
         elif attr.require_explicit_unstable_features == -1:
             require_explicit_unstable_features = rust_toolchain.require_explicit_unstable_features
 
-    if (
-        ctx.fragments.cpp.fission_active_for_current_compilation_mode() and
-        not toolchain._skip_fission_for_rust and
-        not cc_toolchain
+    use_split_debuginfo = False
+    if feature_configuration and cc_helper.should_create_per_object_debug_info(
+        feature_configuration,
+        ctx.fragments.cpp,
     ):
         if rust_toolchain._skip_fission_for_rust:
             use_split_debuginfo = False
