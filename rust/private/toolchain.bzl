@@ -641,18 +641,8 @@ def _rust_toolchain_impl(ctx):
             link_std_dylib,
         )
 
-    # The files an action needs besides the sysroot tree: the standard
-    # library's own files (for `$(location)` expansions in the toolchain's
-    # flags), the C++ toolchain (so tools like `ar` are available for
-    # cross-compilation) and `dlltool`. An action which runs a companion
-    # toolchain's tool swaps that toolchain's sysroot in for this one's and
-    # adds these files, so it depends on one sysroot only.
-    support_files_depsets = [sysroot.extra_files]
-    if cc_toolchain and cc_toolchain.all_files:
-        support_files_depsets.append(cc_toolchain.all_files)
-    if ctx.file.dlltool:
-        support_files_depsets.append(depset([ctx.file.dlltool]))
-    support_files = depset(transitive = support_files_depsets)
+    # C++ toolchain inputs are attached to the Rust actions that use them.
+    all_files_depsets = [sysroot.all_files]
 
     # Parse the version string once so downstream rules can branch on the
     # semver components without re-parsing. `None` for empty or non-semver
