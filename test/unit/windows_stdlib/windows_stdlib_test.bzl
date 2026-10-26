@@ -78,18 +78,37 @@ def _build_for_rust_toolchain_windows_flags_test_impl(env):
     )
     rendered_gnu = BUILD_for_rust_toolchain(
         name = "tc_gnu",
-        exec_triple = gnu_triple,
+        exec_triple = triple("x86_64-unknown-linux-gnu"),
         target_triple = gnu_triple,
         version = "1.87.0",
         channel = "stable",
     )
 
-    env.expect.that_str(rendered_msvc).contains(_rendered(_MSVC_FLAGS_SINCE_1_87))
-    env.expect.that_str(rendered_msvc_1_85).contains(_rendered(_MSVC_FLAGS_BEFORE_1_87))
-    env.expect.that_str(rendered_msvc_nightly).contains(_rendered(_MSVC_FLAGS_SINCE_1_87))
-    env.expect.that_str(rendered_msvc).contains('staticlib_ext = ".lib",')
-    env.expect.that_str(rendered_gnu).contains(_rendered(_GNU_FLAGS))
-    env.expect.that_str(rendered_gnu).contains('staticlib_ext = ".a",')
+    asserts.true(
+        env,
+        'stdlib_linkflags = ["advapi32.lib", "ws2_32.lib", "userenv.lib", "Bcrypt.lib"],' in rendered_msvc,
+        "MSVC toolchain should render .lib stdlib linkflags:\n%s" % rendered_msvc,
+    )
+    asserts.true(
+        env,
+        'staticlib_ext = ".lib",' in rendered_msvc,
+        "MSVC toolchain should render a .lib staticlib extension:\n%s" % rendered_msvc,
+    )
+    asserts.true(
+        env,
+        'stdlib_linkflags = ["-lws2_32", "-luserenv", "-lbcrypt", "-lntdll", "-lsynchronization"],' in rendered_gnu,
+        "GNU toolchain should render -l stdlib linkflags:\n%s" % rendered_gnu,
+    )
+
+    # Both the regular and bootstrap rust_toolchain declare the execution tool.
+    dlltool_attr = "dlltool = %r," % str(Label("@llvm//tools:llvm-dlltool"))
+    asserts.equals(env, 2, rendered_gnu.count(dlltool_attr))
+    asserts.equals(env, 2, rendered_msvc.count("dlltool = None,"))
+    asserts.true(
+        env,
+        'staticlib_ext = ".a",' in rendered_gnu,
+        "GNU toolchain should render a .a staticlib extension:\n%s" % rendered_gnu,
+    )
 
 def _build_for_rust_toolchain_windows_flags_test(name):
     unit_test(

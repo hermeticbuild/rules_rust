@@ -24,7 +24,6 @@ load(
     "load_llvm_tools",
     "load_rust_analyzer",
     "load_rust_compiler",
-    "load_rust_mingw",
     "load_rust_src",
     "load_rust_stdlib",
     "load_rustc_dev_nightly",
@@ -169,7 +168,7 @@ def rust_register_toolchains(
         edition (str, optional): The rust edition to be used by default (2015, 2018, or 2021). If absent, every target is required to specify its `edition` attribute.
         allocator_library (str, optional): Target that provides allocator functions when rust_library targets are embedded in a cc_binary.
         global_allocator_library (str, optional): Target that provides allocator functions when global allocator is used with cc_common.link.
-        dlltool (str, optional): Target that provides the `dlltool` binary used to generate import libraries. Defaults to the `dlltool.exe` shipped in `rust-mingw` when both the exec and target triples are `*-pc-windows-gnu`. See `rust_toolchain.dlltool`.
+        dlltool (str, optional): The dlltool executable for Windows GNU import libraries. Defaults to `@llvm//tools:llvm-dlltool`.
         rustfmt_version (str, optional): The version of rustfmt. If none is supplied and only a single version in `versions` is given, then this defaults to that version, otherwise will default to the default nightly version.
         rust_analyzer_version (str, optional): The version of Rustc to pair with rust-analyzer.
         sha256s (str, optional): A dict associating tool subdirectories to sha256 hashes.
@@ -382,7 +381,7 @@ _RUST_TOOLCHAIN_REPOSITORY_ATTRS = {
         default = False,
     ),
     "dlltool": attr.string(
-        doc = "Target that provides the `dlltool` binary used to generate import libraries. Defaults to the `dlltool.exe` shipped in `rust-mingw` when both the exec and target triples are `*-pc-windows-gnu`. See `rust_toolchain.dlltool`.",
+        doc = "The dlltool executable for Windows GNU import libraries. Defaults to `@llvm//tools:llvm-dlltool`.",
     ),
     "edition": attr.string(
         doc = (
@@ -456,10 +455,6 @@ def _include_rust_objcopy(version, iso_date):
     if version in ("nightly", "beta"):
         return iso_date > "2024-10-17"
     return semver(version).minor >= 84
-
-def _is_windows_gnu(triple):
-    """Whether `triple` is a `*-pc-windows-gnu` triple, for which rust-mingw is published"""
-    return triple.vendor == "pc" and triple.system == "windows" and triple.abi == "gnu"
 
 def _resolve_nightly_version(iso_date):
     """Resolve a nightly iso_date to its underlying Rust semver version.
@@ -652,20 +647,40 @@ def _rust_toolchain_tools_repository_impl(ctx):
         build_components.append(rust_stdlib_content)
         sha256s.update(rust_stdlib_sha256)
 
-    # `rust-mingw` carries the `dlltool` of a `*-pc-windows-gnu` execution
-    # platform, used by toolchains for a `*-pc-windows-gnu` target.
-    dlltool = ctx.attr.dlltool
-    if not dlltool and COMPONENT.rust_mingw in components and _is_windows_gnu(exec_triple) and _is_windows_gnu(target_triple):
-        rust_mingw_content, rust_mingw_sha256 = load_rust_mingw(
-            ctx = ctx,
-            target_triple = exec_triple,
-            version = version,
-            iso_date = iso_date,
-        )
-        build_components.append(rust_mingw_content)
-        sha256s.update(rust_mingw_sha256)
-    if not dlltool and _is_windows_gnu(exec_triple) and _is_windows_gnu(target_triple) and (COMPONENT.rust_mingw in components or rustc_anchor):
-        dlltool = tool_label(rustc_anchor, "rust_mingw_dlltool")
+    stdlib_linkflags = None
+    if "BAZEL_RUST_STDLIB_LINKFLAGS" in ctx.os.environ:
+        stdlib_linkflags = ctx.os.environ["BAZEL_RUST_STDLIB_LINKFLAGS"].split(":")
+
+    build_components.append(BUILD_for_rust_toolchain(
+        name = "rust_toolchain",
+        exec_triple = exec_triple,
+        allocator_library = ctx.attr.allocator_library,
+        global_allocator_library = ctx.attr.global_allocator_library,
+        dlltool = ctx.attr.dlltool,
+        target_triple = target_triple,
+        stdlib_linkflags = stdlib_linkflags,
+        default_edition = ctx.attr.edition,
+        include_rustfmt = not (not ctx.attr.rustfmt_version),
+        include_llvm_tools = include_llvm_tools,
+        include_linker = include_linker,
+        include_objcopy = include_objcopy,
+        extra_rustc_flags = ctx.attr.extra_rustc_flags,
+        extra_exec_rustc_flags = ctx.attr.extra_exec_rustc_flags,
+        opt_level = ctx.attr.opt_level if ctx.attr.opt_level else None,
+        strip_level = ctx.attr.strip_level if ctx.attr.strip_level else None,
+        version = toolchain_version,
+        channel = channel,
+        iso_date = iso_date,
+    ))
+
+    # Cargo accompanies the `rust_toolchain` from the same release.
+    build_components.append(BUILD_for_cargo_toolchain(
+        name = "cargo_toolchain",
+        cargo = "//:cargo",
+        version = toolchain_version,
+        channel = channel,
+        iso_date = iso_date,
+    ))
 
     # Not all target triples are expected to have dev components
     if COMPONENT.rustc_dev in components and ctx.attr.dev_components:
@@ -802,16 +817,37 @@ def _shared_tool_repositories(
     triples do, pointing here.
 
     Args:
-        name (str): The prefix of the repository names.
-        exec_triple (str): The Rust-style triple the tools run on.
-        version (str): The version of the release, as passed to `rust_toolchain_tools_repository`.
-        dlltool (str): A `dlltool` label which replaces the one of `rust-mingw`, or `None`.
-        dev_components (bool): Whether to download `rustc-dev` for the execution platform.
-        aliases (dict[str, str]): Replacement repository names, keyed by the names declared here.
-            Entries used are removed.
-        compact_windows_names (bool): Whether to hash the names of repositories for Windows
-            execution platforms, to avoid MAX_PATH issues.
-        **kwargs: Download settings for `rust_toolchain_tools_repository` (`sha256s`, `urls`, `auth`, ...).
+        name (str): The name of the generated repository
+        version (str): The version of the tool among "nightly", "beta", or an exact version.
+        exec_triple (str): The Rust-style target that this compiler runs on.
+        target_triple (str): The Rust-style target to build for.
+        channel (str, optional): The channel of the Rust toolchain.
+        exec_compatible_with (list, optional): A list of constraints for the execution platform for this toolchain.
+        target_compatible_with (list, optional): A list of constraints for the target platform for this toolchain.
+        target_settings (list of labels as strings, optional): A list of config_settings that must be satisfied by the target configuration in order for this toolchain to be selected during toolchain resolution.
+        allocator_library (str, optional): Target that provides allocator functions when rust_library targets are embedded in a cc_binary.
+        global_allocator_library (str, optional): Target that provides allocator functions when a global allocator is used with cc_common.link.
+        dlltool (str, optional): The dlltool executable for Windows GNU import libraries. Defaults to `@llvm//tools:llvm-dlltool`.
+        rustfmt_version (str, optional):  The version of rustfmt to be associated with the
+            toolchain.
+        edition (str, optional): The rust edition to be used by default (2015, 2018, or 2021). If absent, every rule is required to specify its `edition` attribute.
+        dev_components (bool, optional): Whether to download the rustc-dev components.
+            Requires version to be "nightly". Defaults to False.
+        extra_rustc_flags (list, optional): Extra flags to pass to rustc in non-exec configuration.
+            Subject to Make variable expansion with respect to RUST_SYSROOT,
+            RUST_SYSROOT_SHORT, RUSTC, etc.
+        extra_exec_rustc_flags (list, optional): Extra flags to pass to rustc in exec configuration.
+            Subject to Make variable expansion with respect to RUST_SYSROOT,
+            RUST_SYSROOT_SHORT, RUSTC, etc.
+        opt_level (dict, optional): Optimization level config for this toolchain.
+        strip_level (dict, optional): Strip level config for this toolchain.
+        sha256s (str, optional): A dict associating tool subdirectories to sha256 hashes. See
+            [rust_register_toolchains](#rust_register_toolchains) for more details.
+        urls (list, optional): A list of mirror urls containing the tools from the Rust-lang static file server. These must contain the '{}' used to substitute the tool being fetched (using .format). Defaults to ['https://static.rust-lang.org/dist/{}.tar.xz']
+        auth (dict): Auth object compatible with repository_ctx.download to use when downloading files.
+            See [repository_ctx.download](https://docs.bazel.build/versions/main/skylark/lib/repository_ctx.html#download) for more details.
+        netrc (str, optional): .netrc file to use for authentication; mirrors the eponymous attribute from http_archive
+        auth_patterns (list, optional): A list of patterns to match against urls for which the auth object should be used.
 
     Returns:
         dict[str, str]: A label at the root of each repository, keyed by `rustc`, `cargo` and `clippy`.
@@ -1190,7 +1226,7 @@ def rust_repository_set(
         allocator_library (str, optional): Target that provides allocator functions when rust_library targets are
             embedded in a cc_binary.
         global_allocator_library (str, optional): Target that provides allocator functions a global allocator is used with cc_common.link.
-        dlltool (str, optional): Target that provides the `dlltool` binary used to generate import libraries. Defaults to the `dlltool.exe` shipped in `rust-mingw` when both the exec and target triples are `*-pc-windows-gnu`. See `rust_toolchain.dlltool`.
+        dlltool (str, optional): The dlltool executable for Windows GNU import libraries. Defaults to `@llvm//tools:llvm-dlltool`.
         extra_target_triples (list or map, optional): Additional rust-style targets that this set of
             toolchains should support. If a map, values should be (optional) target_compatible_with lists for that particular target triple.
         edition (str, optional): The rust edition to be used by default (2015, 2018, or 2021). If absent, every rule is
