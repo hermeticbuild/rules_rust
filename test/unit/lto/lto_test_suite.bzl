@@ -1,5 +1,6 @@
 """Starlark tests for Rust LTO."""
 
+load("@bazel_features//:features.bzl", "bazel_features")
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -270,7 +271,10 @@ def _distributed_thin_lto_shared_backends(ctx):
 
 _distributed_thin_lto_shared_backends_test = analysistest.make(
     _distributed_thin_lto_shared_backends,
-    config_settings = _SHARED_BACKENDS_CONFIG_SETTINGS,
+    # The analysis test inspects a Linux cc_test or rust_test without running it.
+    config_settings = _SHARED_BACKENDS_CONFIG_SETTINGS | ({
+        str(Label("@bazel_tools//tools/test:incompatible_use_default_test_toolchain")): False,
+    } if bazel_features.toolchains.has_default_test_toolchain_type else {}),
 )
 
 _distributed_thin_lto_all_shared_backends_test = analysistest.make(
