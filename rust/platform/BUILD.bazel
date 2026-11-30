@@ -34,7 +34,10 @@ package_group(
 bzl_library(
     name = "bzl_lib",
     srcs = glob(["**/*.bzl"]),
-    deps = ["@bazel_skylib//lib:selects"],
+    deps = [
+        "//rust/private:semver",
+        "@bazel_skylib//lib:selects",
+    ],
 )
 
 doc_extract_bzl_library(
