@@ -226,11 +226,12 @@ def _rust_library_common(ctx, crate_type):
     rust_metadata = None
     rustc_rmeta_output = None
     metadata_supports_pipelining = False
+    disable_pipelining = getattr(ctx.attr, "disable_pipelining", False)
     if can_build_metadata(
         toolchain,
         ctx,
         crate_type,
-        disable_pipelining = getattr(ctx.attr, "disable_pipelining", False),
+        disable_pipelining = disable_pipelining,
     ):
         rust_metadata = ctx.actions.declare_file(
             metadata_output_path(toolchain, rust_lib_name),
@@ -238,8 +239,8 @@ def _rust_library_common(ctx, crate_type):
         )
         rustc_rmeta_output = generate_output_diagnostics(ctx, toolchain, rust_metadata)
         metadata_supports_pipelining = (
-            can_use_metadata_for_pipelining(toolchain, crate_type) and
-            not getattr(ctx.attr, "disable_pipelining", False)
+            not disable_pipelining and
+            can_use_metadata_for_pipelining(toolchain, crate_type)
         )
 
     deps = transform_deps(deps)
