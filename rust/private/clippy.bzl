@@ -272,7 +272,7 @@ def rust_clippy_action(ctx, clippy_executable, crate_info, config, output = None
         mnemonic = "Clippy",
         progress_message = "Running Clippy on %{label}",
         toolchain = "@rules_rust//rust:toolchain_type",
-        execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+        # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
     )
 
 def _clippy_aspect_impl(target, ctx):

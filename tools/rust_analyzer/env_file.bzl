@@ -20,7 +20,7 @@ def _env_file_impl(ctx):
         ctx.actions.write(
             output = out,
             content = content,
-            execution_requirements = {"supports-path-mapping": ""},
+            # execution_requirements = {"supports-path-mapping": ""},
         )
     else:
         ctx.actions.write(

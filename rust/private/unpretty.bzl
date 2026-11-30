@@ -222,7 +222,7 @@ def _rust_unpretty_aspect_impl(target, ctx):
             mnemonic = mnemonic,
             progress_message = "Running Rust unpretty ({}) for %{{label}} ({})".format(mode, mnemonic),
             toolchain = "@rules_rust//rust:toolchain_type",
-            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     output_groups.update({"rust_unpretty": depset(outputs)})

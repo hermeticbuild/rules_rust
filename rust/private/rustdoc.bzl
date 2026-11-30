@@ -276,7 +276,7 @@ def _rust_doc_impl(ctx):
         arguments = action.arguments,
         tools = action.tools,
         toolchain = Label("//rust:toolchain_type"),
-        execution_requirements = {"supports-path-mapping": ""} if action.supports_path_mapping else None,
+        # execution_requirements = {"supports-path-mapping": ""} if action.supports_path_mapping else None,
     )
 
     # This rule does nothing without a single-file output, though the directory should've sufficed.

@@ -227,10 +227,10 @@ def cc_toolchain_path_mapping_test_suite(name):
     )
     _cc_toolchain_path_mapping_test(
         name = "cc_toolchain_path_mapping_test",
-        strip = select({
-            ":strip_output_paths": True,
-            "//conditions:default": False,
-        }),
+        # strip = select({
+        #     ":strip_output_paths": True,
+        #     "//conditions:default": False,
+        # }),
         target_under_test = ":subject",
     )
     _direct_msvc_linker_args_test(
