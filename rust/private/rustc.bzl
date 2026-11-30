@@ -2255,10 +2255,10 @@ def rustc_compile(
         elif attr.require_explicit_unstable_features == -1:
             require_explicit_unstable_features = rust_toolchain.require_explicit_unstable_features
 
-    if (
-        ctx.fragments.cpp.fission_active_for_current_compilation_mode() and
-        not rust_toolchain._skip_fission_for_rust and
-        not cc_toolchain
+    # Without a C++ toolchain, check --fission independently of C++ features.
+    if not cc_toolchain and not rust_toolchain._skip_fission_for_rust and cc_helper.should_create_per_object_debug_info(
+        struct(is_enabled = lambda name: name == "per_object_debug_info"),
+        ctx.fragments.cpp,
     ):
         fail(
             "Split debug info (fission) was requested, which requires a configured `cc_toolchain`, " +
@@ -3030,15 +3030,15 @@ def _should_create_per_object_debug_info(feature_configuration, cpp_configuratio
     if not feature_configuration:
         return False
 
-    # cc_helper.should_create_per_object_debug_info calls
-    # feature_configuration.is_enabled(), which does not exist on Bazel 7's
-    # native FeatureConfiguration objects.
-    if hasattr(feature_configuration, "is_enabled") and hasattr(cc_helper, "should_create_per_object_debug_info"):
-        return cc_helper.should_create_per_object_debug_info(feature_configuration, cpp_configuration)
-    return (
-        cpp_configuration.fission_active_for_current_compilation_mode() and
-        cc_common.is_enabled(feature_configuration = feature_configuration, feature_name = "per_object_debug_info")
-    )
+    # Bazel 7 exposes is_enabled through cc_common. Keep the --fission
+    # check in rules_cc because Bazel restricts the C++ fragment API.
+    features = feature_configuration
+    if not hasattr(features, "is_enabled"):
+        features = struct(is_enabled = lambda name: cc_common.is_enabled(
+            feature_configuration = feature_configuration,
+            feature_name = name,
+        ))
+    return cc_helper.should_create_per_object_debug_info(features, cpp_configuration)
 
 def _get_std_and_alloc_info(ctx, toolchain, crate_info, link_std_dylib):
     # Handles standard libraries and allocator shims.
