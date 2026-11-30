@@ -349,6 +349,21 @@ rustdoc_deprecated_attributes_fallback_test = analysistest.make(
     config_settings = _toolchains_setting(["legacy_distribution_rust"]),
 )
 
+def _build_script_embedded_rustdoc_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    action = _find_action(target.actions, "CargoBuildScriptRun")
+    rustdoc = action.env.get("RUSTDOC")
+    inputs = ["${pwd}/" + f.path for f in action.inputs.to_list() if f.basename in _RUSTDOC]
+    asserts.true(env, rustdoc in inputs, "RUSTDOC should name a declared rustdoc input, got {}".format(rustdoc))
+    _assert_no_inputs_named(env, action, _CLIPPY)
+    return analysistest.end(env)
+
+build_script_embedded_rustdoc_test = analysistest.make(
+    _build_script_embedded_rustdoc_test_impl,
+    config_settings = _toolchains_setting(["legacy_distribution_rust"]),
+)
+
 _SysrootLayoutInfo = provider(
     doc = "The relative layouts of the rust sysroot and of the companions derived from it.",
     fields = ["rust", "rustdoc", "clippy"],
@@ -474,6 +489,11 @@ def companion_toolchains_test_suite(name):
         target_under_test = ":build_script",
     )
 
+    build_script_embedded_rustdoc_test(
+        name = "build_script_embedded_rustdoc_test",
+        target_under_test = ":build_script",
+    )
+
     _define_flagged_companions()
     _define_untied_companions()
 
@@ -556,6 +576,7 @@ def companion_toolchains_test_suite(name):
             ":clippy_uses_clippy_toolchain_test",
             ":rustdoc_uses_rustdoc_toolchain_test",
             ":build_script_uses_rust_sysroot_test",
+            ":build_script_embedded_rustdoc_test",
             ":rustdoc_flags_from_own_toolchain_test",
             ":clippy_flags_from_own_toolchain_test",
             ":derived_sysroot_layout_test",

@@ -549,6 +549,10 @@ def _cargo_build_script_impl(ctx):
     if cargo.cargo:
         env["CARGO"] = "${pwd}/%s" % cargo.cargo.path
 
+    if toolchain.rust_doc:
+        env["RUSTDOC"] = "${pwd}/%s" % toolchain.rust_doc.path
+        toolchain_tools.append(depset([toolchain.rust_doc], transitive = [toolchain.rustdoc_runfiles]))
+
     env.update({
         "CARGO_CRATE_NAME": name_to_crate_name(pkg_name),
         "CARGO_MANIFEST_DIR": manifest_dir,
