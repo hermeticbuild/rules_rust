@@ -220,7 +220,6 @@ def _rust_unpretty_aspect_impl(target, ctx):
             arguments = args.all,
             mnemonic = mnemonic,
             toolchain = "@rules_rust//rust:toolchain_type",
-            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     output_groups.update({"rust_unpretty": depset(outputs)})

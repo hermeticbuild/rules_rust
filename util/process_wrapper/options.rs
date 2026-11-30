@@ -95,10 +95,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         "--out-dir",
         "Path to the build script's output directory, exposed to the child \
          process as the `OUT_DIR` environment variable (with the action's \
-         working directory prepended). Sourced from a `File`-typed `Args` \
-         entry on the rules_rust side so the value is rewritten by Bazel \
-         path mapping (`--experimental_output_paths=strip`) when the \
-         action advertises `supports-path-mapping`.",
+         working directory prepended).",
         &mut out_dir_raw,
     );
     flags.define_repeated_flag(
@@ -232,12 +229,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         // that env values templated by `cargo_build_script_runner` (which
         // rewrites `$OUT_DIR/...` references in build-script-emitted
         // env vars to `${pwd}/${out_dir}/...`) resolve to the same path
-        // we use for `OUT_DIR` itself. Sourcing this from `--out-dir`
-        // (a `File`-typed `Args` entry on the rules_rust side) means the
-        // value is rewritten by Bazel path mapping to the
-        // `bazel-out/cfg/bin/...` prefix when the consuming action
-        // advertises `supports-path-mapping`, keeping the env value in
-        // sync with where the file is actually materialized.
+        // we use for `OUT_DIR` itself.
         subst_mappings.push(("out_dir".to_owned(), out_dir.to_owned()));
     }
     let volatile_stamp_mappings =
@@ -248,14 +240,6 @@ pub(crate) fn options() -> Result<Options, OptionError> {
             .extend(crate::stamp_env::read_environment(&path).map_err(OptionError::Generic)?);
     }
     if let Some(out_dir) = out_dir_raw.as_deref() {
-        // `OUT_DIR` is materialized here (rather than in the action's `env`
-        // dict on the rules_rust side) so that the value can flow through
-        // a `File`-typed `Args` entry. Bazel only rewrites `Args`-derived
-        // argv strings under path mapping, so routing the path through
-        // an explicit `--out-dir` arg keeps it correctly mapped to the
-        // `bazel-out/cfg/bin/...` prefix when the action opts into
-        // `supports-path-mapping`.
-        //
         // Inserting into `environment_file_block` (which subsequently
         // overrides the inherited process env) makes this take precedence
         // over any stale `OUT_DIR` Bazel may have set on the action and

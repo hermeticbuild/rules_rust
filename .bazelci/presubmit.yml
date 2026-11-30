@@ -385,7 +385,7 @@ tasks:
     coverage_flags: *coverage_flags
     post_shell_commands: *coverage_validation_post_shell_commands
     run_targets:
-      - //test:build_script_path_mapping_test_binary
+      - //test:build_script_process_wrapper_test_binary
   linux_docs:
     name: Docs
     platform: ubuntu2204
@@ -436,57 +436,57 @@ tasks:
       # TODO: Enable rust-analyzer tests on windows.
       # - "//test/rust_analyzer:rust_analyzer_test"
 
-  path_mapping_ubuntu2204:
-    name: Path Mapping Linux
-    platform: ubuntu2204
-    build_flags:
-      - --config=clippy
-      - --config=rustfmt
-      - --experimental_output_paths=strip
-    test_flags:
-      - --config=clippy
-      - --config=rustfmt
-      - --experimental_output_paths=strip
-    build_targets: *default_linux_targets
-    test_targets: *default_linux_targets
-    coverage_targets: *default_linux_targets
-    coverage_flags: *coverage_flags
-    post_shell_commands: *coverage_validation_post_shell_commands
-  path_mapping_rbe_ubuntu2204:
-    name: Path Mapping RBE
-    platform: rbe_ubuntu2204
-    shell_commands:
-      - sed -i 's/^# load("@bazel_ci_rules/load("@bazel_ci_rules/' WORKSPACE.bazel
-      - sed -i 's/^# rbe_preconfig/rbe_preconfig/' WORKSPACE.bazel
-    build_flags:
-      - --config=clippy
-      - --config=rustfmt
-      - --experimental_output_paths=strip
-    test_flags:
-      - --config=clippy
-      - --config=rustfmt
-      - --experimental_output_paths=strip
-    build_targets: *default_rbe_targets
-    test_targets: *default_rbe_targets
-    coverage_targets: *default_rbe_targets
-    coverage_flags: *rbe_coverage_flags
-    post_shell_commands: *coverage_validation_post_shell_commands
-  path_mapping_macos:
-    name: Path Mapping MacOS
-    platform: macos_arm64
-    build_flags:
-      - --config=clippy
-      - --config=rustfmt
-      - --experimental_output_paths=strip
-    test_flags:
-      - --config=clippy
-      - --config=rustfmt
-      - --experimental_output_paths=strip
-    build_targets: *default_macos_targets
-    test_targets: *default_macos_targets
-    coverage_targets: *default_macos_targets
-    coverage_flags: *coverage_flags
-    post_shell_commands: *coverage_validation_post_shell_commands
+  # path_mapping_ubuntu2204:
+  #   name: Path Mapping Linux
+  #   platform: ubuntu2204
+  #   build_flags:
+  #     - --config=clippy
+  #     - --config=rustfmt
+  #     - --experimental_output_paths=strip
+  #   test_flags:
+  #     - --config=clippy
+  #     - --config=rustfmt
+  #     - --experimental_output_paths=strip
+  #   build_targets: *default_linux_targets
+  #   test_targets: *default_linux_targets
+  #   coverage_targets: *default_linux_targets
+  #   coverage_flags: *coverage_flags
+  #   post_shell_commands: *coverage_validation_post_shell_commands
+  # path_mapping_rbe_ubuntu2204:
+  #   name: Path Mapping RBE
+  #   platform: rbe_ubuntu2204
+  #   shell_commands:
+  #     - sed -i 's/^# load("@bazel_ci_rules/load("@bazel_ci_rules/' WORKSPACE.bazel
+  #     - sed -i 's/^# rbe_preconfig/rbe_preconfig/' WORKSPACE.bazel
+  #   build_flags:
+  #     - --config=clippy
+  #     - --config=rustfmt
+  #     - --experimental_output_paths=strip
+  #   test_flags:
+  #     - --config=clippy
+  #     - --config=rustfmt
+  #     - --experimental_output_paths=strip
+  #   build_targets: *default_rbe_targets
+  #   test_targets: *default_rbe_targets
+  #   coverage_targets: *default_rbe_targets
+  #   coverage_flags: *rbe_coverage_flags
+  #   post_shell_commands: *coverage_validation_post_shell_commands
+  # path_mapping_macos:
+  #   name: Path Mapping MacOS
+  #   platform: macos_arm64
+  #   build_flags:
+  #     - --config=clippy
+  #     - --config=rustfmt
+  #     - --experimental_output_paths=strip
+  #   test_flags:
+  #     - --config=clippy
+  #     - --config=rustfmt
+  #     - --experimental_output_paths=strip
+  #   build_targets: *default_macos_targets
+  #   test_targets: *default_macos_targets
+  #   coverage_targets: *default_macos_targets
+  #   coverage_flags: *coverage_flags
+  #   post_shell_commands: *coverage_validation_post_shell_commands
   # TODO: path_mapping requires sandboxing
   # https://github.com/bazelbuild/bazel/issues/7480
   #

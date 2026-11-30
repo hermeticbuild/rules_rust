@@ -1110,22 +1110,6 @@ def _extract_allowed_unstable_features_from_flags(rust_flags, all_allowed_unstab
             other_flags.append(flag)
     return other_flags
 
-def has_location_expansion(values):
-    """Return True if any string in `values` contains a Bazel location-expansion directive.
-
-    Args:
-        values: Iterable of strings (e.g. `rustc_flags`, or `rustc_env.values()`).
-
-    Returns:
-        bool: True if any value contains `$(location ...)`, `$(locations ...)`,
-        `$(execpath ...)`, or `$(execpaths ...)`.
-    """
-    for value in values:
-        for directive in ("$(location ", "$(locations ", "$(execpath ", "$(execpaths "):
-            if directive in value:
-                return True
-    return False
-
 def _args_map_bin_dir(file):
     """Extract `bazel-out/<config>/bin` from a File whose path lives in the configuration's bin directory.
 
@@ -1206,15 +1190,9 @@ def construct_arguments(
             via an explicit `--out-dir <path>` arg sourced from a
             `File`-typed `Args` entry. `process_wrapper` then
             materializes `OUT_DIR=${exec_root}/<path>` in the child process's
-            environment. Routing the path through a `File`-typed arg lets
-            Bazel's path mapping (`--experimental_output_paths=strip`)
-            rewrite it to the `bazel-out/cfg/bin/...` prefix at argv-
-            expansion time when the action advertises
-            `supports-path-mapping`. When omitted (or `None`), no
-            `OUT_DIR` env var is set; callers (such as `rustdoc`) that
-            need different `OUT_DIR` semantics—e.g. setting it from a
-            `short_path` for actions that run from runfiles—can populate
-            the returned `env` dict themselves.
+            environment. Callers can also set `OUT_DIR` in the returned
+            `env` dict, for example to use a `short_path` for actions that
+            run from runfiles.
         build_env_files (list): Files containing rustc environment variables, for instance from `cargo_build_script` actions.
         build_flags_files (depset): The output files of a `cargo_build_script` actions containing rustc build flags
         tool_file (File): The tool to invoke (for example `toolchain.rustc`,
@@ -1327,13 +1305,6 @@ def construct_arguments(
         # `--out-dir <path>` arg sourced from a `File`-typed `Args`
         # entry. `process_wrapper` then materializes
         # `OUT_DIR=${pwd}/<path>` in the child process's environment.
-        # Bazel only rewrites argv strings that originate from `File`
-        # objects, so this routing lets path mapping
-        # (`--experimental_output_paths=strip`) rewrite the value to
-        # the `bazel-out/cfg/bin/...` prefix when the action
-        # advertises `supports-path-mapping`. Setting `OUT_DIR`
-        # directly in the action's `env` dict would not work because
-        # Bazel does not path-map env values.
         process_wrapper_flags.add_all(
             [out_dir],
             before_each = "--out-dir",
@@ -1837,26 +1808,11 @@ def construct_arguments(
     if rust_flags_args != None:
         all_args.append(rust_flags_args)
 
-    # Path mapping must be disabled whenever any input string carries a
-    # `$(location ...)` / `$(execpath ...)` macro: location expansion
-    # runs outside path mapping and would produce configuration-specific
-    # paths inside env values that the sandbox layout no longer matches.
-    # Check both `authored_rustc_flags` and `attr.rustc_env` (raw). We
-    # cannot rely on `crate_info.rustc_env`: `rust_test` pre-expands its
-    # own `rustc_env` inside the rule impl (see `rust.bzl`), so the
-    # markers are gone by the time they reach `crate_info`.
-    target_has_location_expansion = has_location_expansion(authored_rustc_flags)
-    if not target_has_location_expansion:
-        rustc_env_attr = getattr(attr, "rustc_env", None)
-        if rustc_env_attr:
-            target_has_location_expansion = has_location_expansion(rustc_env_attr.values())
-
     args = struct(
         process_wrapper_flags = process_wrapper_flags,
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
         extra_rustc_flags = rust_flags_args,
-        supports_path_mapping = not target_has_location_expansion,
         all = all_args,
     )
 
@@ -2481,7 +2437,6 @@ def rustc_compile(
             ),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
         if args_metadata:
             ctx.actions.run(
@@ -2498,7 +2453,6 @@ def rustc_compile(
                     "" if len(srcs) == 1 else "s",
                 ),
                 toolchain = toolchain,
-                execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
             )
     else:
         # Run without process_wrapper
@@ -2519,7 +2473,6 @@ def rustc_compile(
             ),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     cco_args = {}

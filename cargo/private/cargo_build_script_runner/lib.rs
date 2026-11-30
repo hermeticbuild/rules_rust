@@ -662,11 +662,7 @@ cargo::rustc-env=OTHER=/abs/exec_root2/file.rs
     /// Verify that a build-script-emitted env var that references the
     /// `out_dir` (e.g. `cargo::rustc-env=FOO=$OUT_DIR/bar`) is rewritten
     /// to use the `${out_dir}` substitution token. `process_wrapper`
-    /// substitutes the token at action execution time using the value
-    /// from its `--out-dir` arg, which is sourced from a `File`-typed
-    /// `Args` entry on the rules_rust side and therefore picks up Bazel
-    /// path mapping (`--experimental_output_paths=strip`) when the
-    /// consumer Rustc action advertises `supports-path-mapping`.
+    /// substitutes the token at action execution time using `--out-dir`.
     #[test]
     fn out_dir_in_env_value_is_redacted_to_substitution_token() {
         let buff = Cursor::new(

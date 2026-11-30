@@ -18,9 +18,6 @@ def _location_expansion_rustc_flags_test(ctx):
     action = tut.actions[1]
     assert_action_mnemonic(env, action, "Rustc")
 
-    # Because target `rustc_flags` use location macros, the action does
-    # not advertise `supports-path-mapping`, so file paths remain at their
-    # configuration-specific `ctx.bin_dir` locations.
     assert_argv_contains(env, action, ctx.bin_dir.path + "/test/unit/location_expansion/mylibrary.rs")
 
     # All four forms must be prefixed with @${pwd}/ so that process_wrapper
@@ -42,14 +39,7 @@ def _location_expansion_rustc_env_test(ctx):
     if not action:
         fail("No Rustc action found")
 
-    # Sanity-check: `$(execpaths ...)` in `rustc_env` is expanded at
-    # analysis time and surfaces as a configuration-specific path in
-    # the env value. The build-time guard against path-mapping
-    # mismatches lives in `mylibrary_env` itself: it pulls the env
-    # path in via `include_bytes!(env!("MY_DATA"))`, so any path under
-    # `--experimental_output_paths=strip` that doesn't match the
-    # sandbox layout fails the build — see the comment in
-    # `mylibrary_env.rs`.
+    # The generated file's path is expanded into the environment at analysis time.
     expected = "${pwd}/" + ctx.bin_dir.path + "/test/unit/location_expansion/flag_execpaths.data"
     assert_env_value(env, action, "MY_DATA", expected)
     return analysistest.end(env)
@@ -96,9 +86,7 @@ def _location_expansion_test():
         ],
     )
 
-    # A library whose location expansion lives ONLY in `rustc_env` (not
-    # in `rustc_flags`). Exercises the path-mapping interaction with
-    # rustc_env specifically.
+    # Exercise location expansion in rustc_env.
     rust_library(
         name = "mylibrary_env",
         srcs = ["mylibrary_env.rs"],
@@ -111,9 +99,7 @@ def _location_expansion_test():
         ],
     )
 
-    # Same shape as `mylibrary_env` but built through `rust_test`, which
-    # takes a different `crate_info.rustc_env` code path — see
-    # `mytest_env.rs` for the details of why PR #4117 doesn't cover it.
+    # rust_test expands rustc_env before creating CrateInfo.
     rust_test(
         name = "mytest_env",
         srcs = ["mytest_env.rs"],

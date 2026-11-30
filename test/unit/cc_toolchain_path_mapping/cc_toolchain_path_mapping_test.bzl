@@ -1,4 +1,4 @@
-"""Tests C++ toolchain arguments with and without --experimental_output_paths=strip."""
+"""Tests C++ toolchain linker arguments."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
@@ -108,9 +108,6 @@ _subject = rule(
     },
 )
 
-def _expected_path(file, strip):
-    return "bazel-out/cfg/" + file.path.split("/", 2)[2] if strip else file.path
-
 def _cc_toolchain_path_mapping_test_impl(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
@@ -121,20 +118,16 @@ def _cc_toolchain_path_mapping_test_impl(ctx):
     asserts.false(env, linker.is_source)
     asserts.false(env, script.is_source)
 
-    # action.argv expands Args with the Rustc action's PathMapper. The output
-    # argument confirms that --experimental_output_paths=strip takes effect.
     output = [file for file in action.outputs.to_list() if file.basename in ["binary", "binary.exe"]][0]
-    assert_argv_contains(env, action, "--emit=link=" + _expected_path(output, ctx.attr.strip))
-    assert_argv_contains(env, action, "--codegen=linker=" + _expected_path(linker, ctx.attr.strip))
-    script_path = _expected_path(script, ctx.attr.strip)
-    assert_argv_contains(env, action, "--codegen=link-arg=-Wl,-T," + script_path)
-    assert_argv_contains(env, action, "--codegen=link-arg=-LIBPATH:" + script_path.rsplit("/", 1)[0])
+    assert_argv_contains(env, action, "--emit=link=" + output.path)
+    assert_argv_contains(env, action, "--codegen=linker=" + linker.path)
+    assert_argv_contains(env, action, "--codegen=link-arg=-Wl,-T," + script.path)
+    assert_argv_contains(env, action, "--codegen=link-arg=-LIBPATH:" + script.dirname)
     assert_argv_contains(env, action, "--codegen=link-arg=-Wl,--as-needed")
     return analysistest.end(env)
 
 _cc_toolchain_path_mapping_test = analysistest.make(
     _cc_toolchain_path_mapping_test_impl,
-    attrs = {"strip": attr.bool()},
     config_settings = {
         str(Label("//rust/settings:toolchain_linker_preference")): "cc",
     },
@@ -192,7 +185,7 @@ _direct_msvc_linker_args_test = analysistest.make(
 )
 
 def cc_toolchain_path_mapping_test_suite(name):
-    """Registers a regression that also runs with --experimental_output_paths=strip."""
+    """Registers C++ linker argument tests."""
     _cc_toolchain_config(name = "cc_toolchain_config")
     cc_toolchain(
         name = "cc_toolchain_impl",
@@ -221,16 +214,8 @@ def cc_toolchain_path_mapping_test_suite(name):
         target = ":binary",
         tags = ["manual"],
     )
-    native.config_setting(
-        name = "strip_output_paths",
-        values = {"experimental_output_paths": "strip"},
-    )
     _cc_toolchain_path_mapping_test(
         name = "cc_toolchain_path_mapping_test",
-        strip = select({
-            ":strip_output_paths": True,
-            "//conditions:default": False,
-        }),
         target_under_test = ":subject",
     )
     _direct_msvc_linker_args_test(
