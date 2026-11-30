@@ -15,7 +15,9 @@ fi
 
 "${bazel_command[@]}" aquery \
     --compilation_mode=fastbuild \
+    --experimental_output_paths=strip \
     --include_commandline \
+    --include_param_files \
     --output=jsonproto \
     'mnemonic("Rustc", deps(set(//cargo/tests/unit/build_script_deps:dep_of_a_build_script //cargo/tests/unit/build_script_deps:build_script_deps_in_exec_mode)))' \
-    | python3 test/build_script_process_wrapper_test.py
+    | python3 test/build_script_path_mapping_test.py

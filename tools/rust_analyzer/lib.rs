@@ -133,8 +133,11 @@ pub const FLYCHECK_BINARY_FILENAME: &str = "flycheck.exe";
 
 pub const DISCOVER_BINARY_FILENAME: &str = "discover_bazel_rust_project.exe";
 
-/// JSON embedded from the file named by `:toolchain_info_env`.
-/// `deserialize_with_substitution` resolves placeholders in the JSON.
+/// Env var wired via the `:toolchain_info_env` rule so the JSON path
+/// goes through Bazel's `Args` (path-mapping-aware); a plain
+/// `rustc_env` `$(execpath ...)` misses the rewrite under
+/// `--experimental_output_paths=strip`. Placeholders resolved by
+/// `deserialize_with_substitution`.
 const TOOLCHAIN_INFO_RAW: &str = include_str!(env!("RUST_ANALYZER_TOOLCHAIN_JSON"));
 
 /// `dirname(current_exe())`. Uses `current_exe` not `argv[0]` because

@@ -2481,6 +2481,7 @@ def rustc_compile(
             ),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
+            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
         if args_metadata:
             ctx.actions.run(
@@ -2497,6 +2498,7 @@ def rustc_compile(
                     "" if len(srcs) == 1 else "s",
                 ),
                 toolchain = toolchain,
+                # execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
             )
     else:
         # Run without process_wrapper
@@ -2517,6 +2519,7 @@ def rustc_compile(
             ),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
+            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     cco_args = {}

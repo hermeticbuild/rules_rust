@@ -3,7 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("//rust:defs.bzl", "rust_clippy_aspect", "rust_library")
 load("//rust:rust_common.bzl", "rust_common")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix_suffix", "assert_list_contains_adjacent_elements")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix_suffix")
 
 def _custom_crate_impl(ctx):
     return [ctx.attr.crate[rust_common.crate_info]]
@@ -41,7 +41,26 @@ def _clippy_aspect_action_has_flag_impl(ctx, flags, *, prefix_suffix_flags = [])
     if len(clippy_checks) != 1:
         fail("clippy_checks is only expected to contain 1 file")
 
-    assert_list_contains_adjacent_elements(env, clippy_action.argv, ["--touch-file", clippy_checks[0].path])
+    # Ensure the arguments to generate the marker file are present in
+    # the clippy action. Under `--experimental_output_paths=strip`,
+    # Bazel rewrites `File`-typed argv entries to the mapped
+    # `bazel-out/cfg/bin/...` prefix because the action advertises
+    # `supports-path-mapping`.
+    expected_short_path = clippy_checks[0].short_path.lstrip("./")
+    found = False
+    for idx in range(len(clippy_action.argv) - 1):
+        if (
+            clippy_action.argv[idx] == "--touch-file" and
+            clippy_action.argv[idx + 1].startswith("bazel-out/") and
+            clippy_action.argv[idx + 1].endswith(expected_short_path)
+        ):
+            found = True
+            break
+    asserts.true(
+        env,
+        found,
+        "Expected `--touch-file bazel-out/cfg/bin/<...>{}` in {}".format(expected_short_path, clippy_action.argv),
+    )
 
     return analysistest.end(env)
 
