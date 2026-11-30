@@ -177,6 +177,7 @@ def rustdoc_compile_action(
         env = env,
         arguments = args.all,
         process_wrapper_flags = args.process_wrapper_flags,
+        supports_path_mapping = args.supports_path_mapping,
         tools = [toolchain.rust_doc],
     )
 
