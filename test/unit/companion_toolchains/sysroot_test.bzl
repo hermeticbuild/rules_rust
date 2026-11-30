@@ -140,6 +140,7 @@ def symlinked_distribution_toolchains(name, deprecated_tool_attributes = False):
         binary_ext = system_to_binary_ext(host.system),
         dylib_ext = system_to_dylib_ext(host.system),
         exec_triple = HOST_TRIPLE,
+        process_wrapper = "//util/process_wrapper",
         rust_std = "{}//stdlib/{}:rust_std".format(_SYMLINKED_DISTRIBUTION, HOST_TRIPLE),
         rustc = dist + ":rustc",
         rustc_lib = dist + ":rustc_lib",
@@ -194,6 +195,7 @@ def _host_toolchains(name, toolchains):
             name = "{}_{}".format(name, kind),
             exec_compatible_with = constraints,
             target_compatible_with = constraints,
+            target_settings = ["//rust/private:bootstrapped"],
             toolchain = toolchains[kind],
             toolchain_type = toolchain_type,
         )

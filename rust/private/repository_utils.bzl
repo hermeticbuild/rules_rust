@@ -384,52 +384,12 @@ def BUILD_for_stdlib(target_triple):
     )
 
 _build_file_for_rust_toolchain_template = """\
-load("@rules_rust//rust:toolchain.bzl", "rust_toolchain")
-
 rust_toolchain(
     name = "{toolchain_name}",
-    rust_doc = "//:rustdoc",
-    rust_std = "//:rust_std-{target_triple}",
-    rustc = "//:rustc",
-    process_wrapper = "@rules_rust//util/process_wrapper",
-    linker = {linker_label},
-    linker_type = {linker_type},
-    rustfmt = {rustfmt_label},
-    cargo = "//:cargo",
-    clippy_driver = "//:clippy_driver_bin",
-    cargo_clippy = "//:cargo_clippy_bin",
-    llvm_cov = {llvm_cov_label},
-    llvm_profdata = {llvm_profdata_label},
-    llvm_lib = {llvm_lib_label},
-    rustc_lib = "//:rustc_lib",
-    allocator_library = {allocator_library},
-    global_allocator_library = {global_allocator_library},
-    dlltool = {dlltool},
-    binary_ext = "{binary_ext}",
-    staticlib_ext = "{staticlib_ext}",
-    dylib_ext = "{dylib_ext}",
-    stdlib_linkflags = [{stdlib_linkflags}],
-    default_edition = "{default_edition}",
-    exec_triple = "{exec_triple}",
-    target_triple = "{target_triple}",
-    visibility = ["//visibility:public"],
-    extra_rustc_flags = {extra_rustc_flags},
-    extra_exec_rustc_flags = {extra_exec_rustc_flags},
-    opt_level = {opt_level},
-    strip_level = {strip_level},
-    version = "{version}",
-    channel = "{channel}",
-    iso_date = {iso_date},
-    tags = ["rust_version={version}"],
-)
-
-rust_toolchain(
-    name = "{toolchain_name}_bootstrap",
-    bootstrapping = True,
-    rust_doc = "//:rustdoc",
-    rust_std = "//:rust_std-{target_triple}",
-    rustc = "//:rustc",
-    process_wrapper = "@rules_rust//util/process_wrapper:bootstrap_process_wrapper",
+    bootstrapping = {bootstrapping},
+    process_wrapper = "{process_wrapper}",
+    rust_std = "{rust_std_label}",
+    rustc = "{rustc_label}",
     linker = {linker_label},
     linker_type = {linker_type},
     rust_objcopy = {rust_objcopy_label},
@@ -555,8 +515,7 @@ def BUILD_for_rust_toolchain(
     if target_triple.system == "windows" and target_triple.abi == "gnu":
         dlltool_label = dlltool or str(Label("@llvm//tools:llvm-dlltool"))
 
-    return _build_file_for_rust_toolchain_template.format(
-        toolchain_name = name,
+    attrs = dict(
         rust_std_label = std + "rust_std-" + target_triple.str,
         rustc_label = tools + "rustc",
         rustc_lib_label = tools + "rustc_lib",
@@ -585,6 +544,22 @@ def BUILD_for_rust_toolchain(
         iso_date = repr(iso_date),
     )
 
+    return "\n".join([
+        'load("@rules_rust//rust:toolchain.bzl", "rust_toolchain")',
+        _build_file_for_rust_toolchain_template.format(
+            toolchain_name = name,
+            bootstrapping = False,
+            process_wrapper = "@rules_rust//util/process_wrapper",
+            **attrs
+        ),
+        _build_file_for_rust_toolchain_template.format(
+            toolchain_name = name + "_bootstrap",
+            bootstrapping = True,
+            process_wrapper = "@rules_rust//util/process_wrapper:bootstrap_process_wrapper",
+            **attrs
+        ),
+    ])
+
 _build_file_for_clippy_toolchain_template = """\
 load("@rules_rust//rust:clippy_toolchain.bzl", "clippy_toolchain")
 
@@ -592,7 +567,10 @@ clippy_toolchain(
     name = "{name}",
     clippy_driver = "{clippy_driver}",
     cargo_clippy = {cargo_clippy},
-    rust_toolchain = "{rust_toolchain}",
+    rust_toolchain = select({{
+        "@rules_rust//rust/private:bootstrapping": "{rust_toolchain}_bootstrap",
+        "//conditions:default": "{rust_toolchain}",
+    }}),
     visibility = ["//visibility:public"],
 )
 """
@@ -622,7 +600,10 @@ load("@rules_rust//rust:rustdoc_toolchain.bzl", "rustdoc_toolchain")
 rustdoc_toolchain(
     name = "{name}",
     rustdoc = "{rustdoc}",
-    rust_toolchain = "{rust_toolchain}",
+    rust_toolchain = select({{
+        "@rules_rust//rust/private:bootstrapping": "{rust_toolchain}_bootstrap",
+        "//conditions:default": "{rust_toolchain}",
+    }}),
     visibility = ["//visibility:public"],
 )
 """

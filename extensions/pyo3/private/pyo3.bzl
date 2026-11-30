@@ -240,12 +240,6 @@ py_pyo3_library = rule(
                 1,
             ],
         ),
-        "_stubgen": attr.label(
-            doc = "A binary used to generate pythons type stubs.",
-            cfg = "exec",
-            executable = True,
-            default = Label("//extensions/pyo3/private:stubgen"),
-        ),
     },
     toolchains = [PYO3_TOOLCHAIN],
 )
@@ -373,12 +367,12 @@ def pyo3_extension(
     if stubs == None:
         stubs_int = -1
         stubgen = select({
-            Label("//settings:experimental_stubgen_enabled"): Label("//private:stubgen"),
+            Label("//extensions/pyo3/settings:experimental_stubgen_enabled"): Label("//extensions/pyo3/private:stubgen"),
             "//conditions:default": None,
         })
     elif stubs:
         stubs_int = 1
-        stubgen = Label("//private:stubgen")
+        stubgen = Label("//extensions/pyo3/private:stubgen")
     else:
         stubs_int = 0
         stubgen = None

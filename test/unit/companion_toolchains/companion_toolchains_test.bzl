@@ -193,6 +193,7 @@ def _define_flagged_companions():
     )
     native.toolchain(
         name = "flagged_rustdoc",
+        target_settings = ["//rust/private:bootstrapped"],
         toolchain = ":flagged_rustdoc_toolchain",
         toolchain_type = "@rules_rust//rust/rustdoc:toolchain_type",
     )
@@ -212,6 +213,7 @@ def _define_flagged_companions():
     )
     native.toolchain(
         name = "flagged_clippy",
+        target_settings = ["//rust/private:bootstrapped"],
         toolchain = ":flagged_clippy_toolchain",
         toolchain_type = "@rules_rust//rust/clippy:toolchain_type",
     )

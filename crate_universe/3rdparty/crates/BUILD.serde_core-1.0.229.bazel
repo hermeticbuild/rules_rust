@@ -40,7 +40,6 @@ rust_library(
     ),
     crate_features = [
         "alloc",
-        "default",
         "rc",
         "result",
         "std",
@@ -87,7 +86,6 @@ rust_library(
         "@rules_rust//rust/platform:powerpc-unknown-linux-gnu": [],
         "@rules_rust//rust/platform:riscv32imac-unknown-none-elf": [],
         "@rules_rust//rust/platform:riscv32imc-unknown-none-elf": [],
-        "@rules_rust//rust/platform:riscv64gc-unknown-fuchsia": [],
         "@rules_rust//rust/platform:riscv64gc-unknown-linux-gnu": [],
         "@rules_rust//rust/platform:riscv64gc-unknown-none-elf": [],
         "@rules_rust//rust/platform:s390x-unknown-linux-gnu": [],
@@ -148,7 +146,6 @@ cargo_build_script(
     ),
     crate_features = [
         "alloc",
-        "default",
         "rc",
         "result",
         "std",

@@ -116,6 +116,7 @@ def msvc_libpath_test_suite(name):
         linker = ":mock_linker",
         linker_preference = "rust",
         linker_type = "direct",
+        process_wrapper = "//util/process_wrapper",
         rust_doc = ":mock_rustdoc",
         rust_std = ":std_libs",
         rustc = ":mock_rustc",

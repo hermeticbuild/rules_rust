@@ -80,19 +80,17 @@ COMPANION_TOOLCHAIN_TYPES = {
 # (`rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.gz`), hyphens included.
 # Listing a component lets a repository hold it; each is downloaded only when
 # the release and the attributes call for it. `rustc-dev` comes only with
-# `dev_components`, `rust-mingw` only for a `*-pc-windows-gnu` execution
-# platform, `llvm-tools` only from the releases which ship it.
+# `dev_components` and `llvm-tools` only from the releases which ship it.
 COMPONENT = struct(
     cargo = "cargo",
     clippy = "clippy",
     llvm_tools = "llvm-tools",
-    rust_mingw = "rust-mingw",
     rust_std = "rust-std",
     rustc = "rustc",
     rustc_dev = "rustc-dev",
 )
 
-COMPILER_COMPONENTS = [COMPONENT.rustc, COMPONENT.llvm_tools, COMPONENT.rust_mingw, COMPONENT.rust_std, COMPONENT.rustc_dev]
+COMPILER_COMPONENTS = [COMPONENT.rustc, COMPONENT.llvm_tools, COMPONENT.rust_std, COMPONENT.rustc_dev]
 CARGO_COMPONENTS = [COMPONENT.cargo]
 CLIPPY_COMPONENTS = [COMPONENT.clippy]
 TARGET_COMPONENTS = [COMPONENT.rust_std, COMPONENT.rustc_dev]
@@ -359,9 +357,9 @@ _RUST_TOOLCHAIN_REPOSITORY_ATTRS = {
     "components": attr.string_list(
         doc = (
             "The archives of the release to download into this repository, among `rustc`, `llvm-tools`, " +
-            "`rust-mingw`, `cargo`, `clippy`, `rust-std` and `rustc-dev`. Each is downloaded only " +
-            "where the release and the attributes call for it (`rustc-dev` needs `dev_components`, " +
-            "`rust-mingw` a `*-pc-windows-gnu` platform, ...). The toolchains declared here (see `declare_toolchains`) " +
+            "`cargo`, `clippy`, `rust-std` and `rustc-dev`. Each is downloaded only " +
+            "where the release and the attributes call for it (`rustc-dev` needs `dev_components`). " +
+            "The toolchains declared here (see `declare_toolchains`) " +
             "take the components not downloaded from `rustc_anchor`, `std_anchor`, " +
             "`cargo_anchor` and `clippy_anchor`. The default downloads everything into one " +
             "self-contained repository."
@@ -410,8 +408,8 @@ _RUST_TOOLCHAIN_REPOSITORY_ATTRS = {
     ),
     "rustc_anchor": attr.label(
         doc = (
-            "A label to any file in the repository holding the `rustc` component (and `llvm-tools` and " +
-            "`rust-mingw`) when it is not in `components`. The `rust_toolchain` declared here takes the " +
+            "A label to any file in the repository holding the `rustc` component (and `llvm-tools`) " +
+            "when it is not in `components`. The `rust_toolchain` declared here takes the " +
             "compiler, its libraries and its tools from there, so one download serves every target triple. " +
             "A repository holding `clippy` without `rustc` links that repository's libraries beside " +
             "`clippy-driver`, which loads them relative to its own location."
@@ -647,41 +645,6 @@ def _rust_toolchain_tools_repository_impl(ctx):
         build_components.append(rust_stdlib_content)
         sha256s.update(rust_stdlib_sha256)
 
-    stdlib_linkflags = None
-    if "BAZEL_RUST_STDLIB_LINKFLAGS" in ctx.os.environ:
-        stdlib_linkflags = ctx.os.environ["BAZEL_RUST_STDLIB_LINKFLAGS"].split(":")
-
-    build_components.append(BUILD_for_rust_toolchain(
-        name = "rust_toolchain",
-        exec_triple = exec_triple,
-        allocator_library = ctx.attr.allocator_library,
-        global_allocator_library = ctx.attr.global_allocator_library,
-        dlltool = ctx.attr.dlltool,
-        target_triple = target_triple,
-        stdlib_linkflags = stdlib_linkflags,
-        default_edition = ctx.attr.edition,
-        include_rustfmt = not (not ctx.attr.rustfmt_version),
-        include_llvm_tools = include_llvm_tools,
-        include_linker = include_linker,
-        include_objcopy = include_objcopy,
-        extra_rustc_flags = ctx.attr.extra_rustc_flags,
-        extra_exec_rustc_flags = ctx.attr.extra_exec_rustc_flags,
-        opt_level = ctx.attr.opt_level if ctx.attr.opt_level else None,
-        strip_level = ctx.attr.strip_level if ctx.attr.strip_level else None,
-        version = toolchain_version,
-        channel = channel,
-        iso_date = iso_date,
-    ))
-
-    # Cargo accompanies the `rust_toolchain` from the same release.
-    build_components.append(BUILD_for_cargo_toolchain(
-        name = "cargo_toolchain",
-        cargo = "//:cargo",
-        version = toolchain_version,
-        channel = channel,
-        iso_date = iso_date,
-    ))
-
     # Not all target triples are expected to have dev components
     if COMPONENT.rustc_dev in components and ctx.attr.dev_components:
         rustc_dev_sha256 = load_rustc_dev_nightly(
@@ -711,7 +674,7 @@ def _rust_toolchain_tools_repository_impl(ctx):
             exec_triple = exec_triple,
             allocator_library = ctx.attr.allocator_library,
             global_allocator_library = ctx.attr.global_allocator_library,
-            dlltool = dlltool,
+            dlltool = ctx.attr.dlltool,
             target_triple = target_triple,
             stdlib_linkflags = stdlib_linkflags,
             default_edition = ctx.attr.edition,
@@ -804,7 +767,6 @@ def _shared_tool_repositories(
         name,
         exec_triple,
         version,
-        dlltool,
         dev_components,
         aliases,
         compact_windows_names,
@@ -817,37 +779,15 @@ def _shared_tool_repositories(
     triples do, pointing here.
 
     Args:
-        name (str): The name of the generated repository
-        version (str): The version of the tool among "nightly", "beta", or an exact version.
-        exec_triple (str): The Rust-style target that this compiler runs on.
-        target_triple (str): The Rust-style target to build for.
-        channel (str, optional): The channel of the Rust toolchain.
-        exec_compatible_with (list, optional): A list of constraints for the execution platform for this toolchain.
-        target_compatible_with (list, optional): A list of constraints for the target platform for this toolchain.
-        target_settings (list of labels as strings, optional): A list of config_settings that must be satisfied by the target configuration in order for this toolchain to be selected during toolchain resolution.
-        allocator_library (str, optional): Target that provides allocator functions when rust_library targets are embedded in a cc_binary.
-        global_allocator_library (str, optional): Target that provides allocator functions when a global allocator is used with cc_common.link.
-        dlltool (str, optional): The dlltool executable for Windows GNU import libraries. Defaults to `@llvm//tools:llvm-dlltool`.
-        rustfmt_version (str, optional):  The version of rustfmt to be associated with the
-            toolchain.
-        edition (str, optional): The rust edition to be used by default (2015, 2018, or 2021). If absent, every rule is required to specify its `edition` attribute.
-        dev_components (bool, optional): Whether to download the rustc-dev components.
-            Requires version to be "nightly". Defaults to False.
-        extra_rustc_flags (list, optional): Extra flags to pass to rustc in non-exec configuration.
-            Subject to Make variable expansion with respect to RUST_SYSROOT,
-            RUST_SYSROOT_SHORT, RUSTC, etc.
-        extra_exec_rustc_flags (list, optional): Extra flags to pass to rustc in exec configuration.
-            Subject to Make variable expansion with respect to RUST_SYSROOT,
-            RUST_SYSROOT_SHORT, RUSTC, etc.
-        opt_level (dict, optional): Optimization level config for this toolchain.
-        strip_level (dict, optional): Strip level config for this toolchain.
-        sha256s (str, optional): A dict associating tool subdirectories to sha256 hashes. See
-            [rust_register_toolchains](#rust_register_toolchains) for more details.
-        urls (list, optional): A list of mirror urls containing the tools from the Rust-lang static file server. These must contain the '{}' used to substitute the tool being fetched (using .format). Defaults to ['https://static.rust-lang.org/dist/{}.tar.xz']
-        auth (dict): Auth object compatible with repository_ctx.download to use when downloading files.
-            See [repository_ctx.download](https://docs.bazel.build/versions/main/skylark/lib/repository_ctx.html#download) for more details.
-        netrc (str, optional): .netrc file to use for authentication; mirrors the eponymous attribute from http_archive
-        auth_patterns (list, optional): A list of patterns to match against urls for which the auth object should be used.
+        name (str): The prefix of the repository names.
+        exec_triple (str): The Rust-style triple the tools run on.
+        version (str): The version of the release, as passed to `rust_toolchain_tools_repository`.
+        dev_components (bool): Whether to download `rustc-dev` for the execution platform.
+        aliases (dict[str, str]): Replacement repository names, keyed by the names declared here.
+            Entries used are removed.
+        compact_windows_names (bool): Whether to hash the names of repositories for Windows
+            execution platforms, to avoid MAX_PATH issues.
+        **kwargs: Download settings for `rust_toolchain_tools_repository` (`sha256s`, `urls`, `auth`, ...).
 
     Returns:
         dict[str, str]: A label at the root of each repository, keyed by `rustc`, `cargo` and `clippy`.
@@ -871,7 +811,6 @@ def _shared_tool_repositories(
             version = version,
             components = components,
             declare_toolchains = False,
-            dlltool = dlltool if is_compiler else None,
             dev_components = dev_components if is_compiler else False,
             # Clippy links the compiler's libraries beside `clippy-driver`.
             rustc_anchor = None if is_compiler else repositories[COMPONENT.rustc],
@@ -1273,7 +1212,6 @@ def rust_repository_set(
                 name = "{}__{}".format(name, toolchain.channel.name),
                 exec_triple = exec_triple,
                 version = toolchain.channel.version,
-                dlltool = dlltool,
                 dev_components = dev_components,
                 aliases = aliases,
                 compact_windows_names = compact_windows_names,

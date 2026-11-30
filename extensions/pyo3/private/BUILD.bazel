@@ -49,5 +49,6 @@ rust_binary(
     srcs = ["stubgen.rs"],
     edition = "2021",
     tags = ["manual"],
+    visibility = ["//visibility:public"],
     deps = [":current_rust_pyo3_introspection_toolchain"],
 )

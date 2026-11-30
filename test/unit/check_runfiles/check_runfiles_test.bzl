@@ -25,47 +25,8 @@ def _check_runfiles_test_impl(env, target):
     # cc_libraries put shared libs to data runfiles even when linking statically
     # and there is a static library alternative. We must be careful not to put
     # these shared libs to default runfiles.
-    asserts.false(env, _is_in_runfiles("libtest_Sunit_Scheck_Urunfiles_Slibcc_Ulib.so", runfiles))
-
-    return analysistest.end(env)
-
-def _is_in_runfiles(name, runfiles):
-    for file in runfiles:
-        if file.basename == name:
-            return True
-    return False
-
-check_runfiles_test = analysistest.make(_check_runfiles_test_impl)
-
-def _check_imported_dylib_runfiles_test_impl(ctx):
-    """A target that loads an imported dylib must carry it in its runfiles.
-
-    Unlike a cc_binary(linkshared = True), a cc_import contributes no runfiles
-    of its own, so the dylib reaches the consumer only through the dynamic
-    library collection in rustc.bzl. If that collection skips the consumer, the
-    executable still links and still runs locally -- its RUNPATH points into the
-    execroot _solib_* directory, which happens to sit beside it -- and then
-    fails at load time anywhere the input tree is exactly the declared runfiles,
-    i.e. under remote execution.
-    """
-    env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    runfiles = tut[DefaultInfo].default_runfiles.files.to_list()
-
-    asserts.true(
-        env,
-        _is_in_runfiles("libimported.so", runfiles),
-        "libimported.so is missing from runfiles; the target would fail to load it under remote execution",
-    )
-
-    return analysistest.end(env)
-
-check_imported_dylib_runfiles_test = analysistest.make(_check_imported_dylib_runfiles_test_impl)
-
-def _check_runfiles_test():
-    cc_library(
-        name = "cc_lib",
-        srcs = ["bar.cc"],
+    env.expect.that_collection(runfile_basenames).not_contains(
+        "libtest_Sunit_Scheck_Urunfiles_Slibcc_Ulib.so",
     )
 
 def _check_runfiles_lib_test(name):
@@ -128,9 +89,10 @@ def _check_runfiles_static_test(name):
         impl = _check_runfiles_test_impl,
     )
 
-def _check_imported_dylib_runfiles_test():
+def _imported_dylib_targets():
     # buildifier: disable=native-cc
-    cc_binary(
+    util.helper_target(
+        cc_binary,
         name = "libimported.so",
         srcs = ["bar.cc"],
         linkshared = True,
@@ -142,7 +104,8 @@ def _check_imported_dylib_runfiles_test():
     # also needs an interface_library (.lib) to link against, which this
     # minimal fixture does not produce. The runfiles behaviour under test is
     # platform-independent, so skipping Windows keeps the fixture simple.
-    cc_import(
+    util.helper_target(
+        cc_import,
         name = "imported_cc_lib",
         shared_library = ":libimported.so",
     )
@@ -152,7 +115,8 @@ def _check_imported_dylib_runfiles_test():
         "//conditions:default": [],
     })
 
-    rust_library(
+    util.helper_target(
+        rust_library,
         name = "imported_dylib_lib",
         srcs = ["foo.rs"],
         edition = "2018",
@@ -160,7 +124,8 @@ def _check_imported_dylib_runfiles_test():
         target_compatible_with = _non_windows,
     )
 
-    rust_binary(
+    util.helper_target(
+        rust_binary,
         name = "imported_dylib_bin",
         srcs = ["foo_main.rs"],
         edition = "2018",
@@ -169,22 +134,29 @@ def _check_imported_dylib_runfiles_test():
     )
 
     # Reaches the dylib through `crate`, not `deps`.
-    rust_test(
+    util.helper_target(
+        rust_test,
         name = "imported_dylib_test",
         crate = ":imported_dylib_lib",
         target_compatible_with = _non_windows,
     )
 
-    check_imported_dylib_runfiles_test(
-        name = "check_imported_dylib_runfiles_bin_test",
-        target_under_test = ":imported_dylib_bin",
-        target_compatible_with = _non_windows,
+def _check_imported_dylib_runfiles_test_impl(env, target):
+    runfiles = target[DefaultInfo].default_runfiles.files.to_list()
+    env.expect.that_collection([f.basename for f in runfiles]).contains("libimported.so")
+
+def _check_imported_dylib_runfiles_bin_test(name):
+    analysis_test(
+        name = name,
+        target = ":imported_dylib_bin",
+        impl = _check_imported_dylib_runfiles_test_impl,
     )
 
-    check_imported_dylib_runfiles_test(
-        name = "check_imported_dylib_runfiles_test_test",
-        target_under_test = ":imported_dylib_test",
-        target_compatible_with = _non_windows,
+def _check_imported_dylib_runfiles_test_test(name):
+    analysis_test(
+        name = name,
+        target = ":imported_dylib_test",
+        impl = _check_imported_dylib_runfiles_test_impl,
     )
 
 def check_runfiles_test_suite(name):
@@ -193,8 +165,11 @@ def check_runfiles_test_suite(name):
     Args:
         name: Name of the macro.
     """
-    _check_runfiles_test()
-    _check_imported_dylib_runfiles_test()
+    util.helper_target(
+        cc_library,
+        name = "cc_lib",
+        srcs = ["bar.cc"],
+    )
 
     # buildifier: disable=native-cc
     util.helper_target(
@@ -204,14 +179,16 @@ def check_runfiles_test_suite(name):
         linkshared = True,
     )
 
+    _imported_dylib_targets()
+
     test_suite(
         name = name,
         tests = [
-            ":check_runfiles_lib_test",
-            ":check_runfiles_bin_test",
-            ":check_runfiles_dylib_test",
-            ":check_runfiles_static_test",
-            ":check_imported_dylib_runfiles_bin_test",
-            ":check_imported_dylib_runfiles_test_test",
+            _check_runfiles_lib_test,
+            _check_runfiles_bin_test,
+            _check_runfiles_dylib_test,
+            _check_runfiles_static_test,
+            _check_imported_dylib_runfiles_bin_test,
+            _check_imported_dylib_runfiles_test_test,
         ],
     )

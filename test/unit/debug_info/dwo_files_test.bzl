@@ -181,6 +181,8 @@ def _define_no_cc_toolchain():
         binary_ext = "",
         dylib_ext = ".so",
         exec_triple = "x86_64-unknown-linux-gnu",
+        linker = ":no_cc_mock_tool",
+        process_wrapper = "//util/process_wrapper",
         rust_doc = ":no_cc_mock_tool",
         rust_std = ":no_cc_mock_std_libs",
         rustc = ":no_cc_mock_tool",

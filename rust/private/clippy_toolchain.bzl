@@ -48,7 +48,11 @@ def _clippy_toolchain_impl(ctx):
         # The sysroot this one was derived from, so consumers can check that
         # the `rust_toolchain` they resolved is the same one.
         rust_sysroot_anchor = rust_toolchain.sysroot_anchor,
-        all_files = sysroot.files,
+        all_files = depset(transitive = [sysroot.files] + [
+            target[DefaultInfo].default_runfiles.files
+            for target in [ctx.attr.clippy_driver, ctx.attr.cargo_clippy]
+            if target
+        ]),
         make_variables = make_variable_info,
         version = rust_toolchain.version,
         iso_date = rust_toolchain.iso_date,
@@ -254,7 +258,10 @@ def clippy_toolchain_from_driver(ctx, rust_toolchain, clippy_driver, cargo_clipp
         rust_sysroot_anchor = rust_toolchain.sysroot_anchor,
         # As for a derived sysroot, `all_files` is the whole tree the driver
         # runs from, here the `rust_toolchain`'s, plus the tools.
-        all_files = depset([f for f in [clippy_driver, cargo_clippy] if f], transitive = [rust_toolchain.sysroot_files]),
+        all_files = depset(
+            [f for f in [clippy_driver, cargo_clippy] if f],
+            transitive = [rust_toolchain.sysroot_files, rust_toolchain.clippy_runfiles, rust_toolchain.cargo_clippy_runfiles],
+        ),
         make_variables = platform_common.TemplateVariableInfo(make_variables),
         version = rust_toolchain.version,
         iso_date = rust_toolchain.iso_date,

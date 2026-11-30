@@ -1,6 +1,9 @@
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     println!("{arg}");
+    if let Ok(value) = std::env::var("BOOTSTRAP_PROCESS_WRAPPER_PROBE_VALUE") {
+        println!("{value}");
+    }
 
     let exit_code = std::env::var("BOOTSTRAP_PROCESS_WRAPPER_PROBE_EXIT_CODE")
         .ok()

@@ -533,9 +533,10 @@ def _msvc_linker_args_from_cc(link_args):
                 skip_next = True
             elif arg.startswith("-Wl,"):
                 result.extend(arg[4:].split(","))
-            elif arg.upper().startswith(("-LIBPATH:", "/LIBPATH:")):
-                # Already-native flags, including those from direct C++ linkers.
-                result.append(arg)
+            else:
+                libpath = _msvc_libpath(arg)
+                if libpath:
+                    result.append(libpath)
     return result
 
 def _get_linker_args(linker_config):
@@ -834,7 +835,7 @@ def _depend_on_metadata(crate_info, depend_on_metadata = None):
     By default (when pipelining is disabled or when the crate type needs to link against
     objects) we depend on the set of object files (.rlib).
     When pipelining is enabled and the crate type supports depending on metadata,
-    we depend on metadata files only (.rmeta).
+    we depend on hollow .rlib files.
     Callers can override this: rustdoc tests always depend on objects, and actions that
     only emit metadata (clippy) always depend on metadata.
 
@@ -885,7 +886,8 @@ def collect_inputs(
         dep_info,
         build_info,
         lint_files,
-        force_depend_on_objects = False,
+        depend_on_metadata = None,
+        sysroot_files = None,
         experimental_use_cc_common_link = False,
         include_link_flags = True,
         force_link_inputs = False,
@@ -905,8 +907,9 @@ def collect_inputs(
         dep_info (DepInfo): The target Crate's dependency information.
         build_info (BuildInfo): The target Crate's build settings.
         lint_files (list): List of files with rustc args for the Crate's lint settings.
-        force_depend_on_objects (bool, optional): Forces dependencies of this rule to be objects rather than
-            metadata, even for libraries. This is used in rustdoc tests.
+        depend_on_metadata (bool, optional): Whether to use metadata or objects for crate dependencies.
+            Defaults to using metadata for library dependencies of rlib and lib targets.
+        sysroot_files (depset, optional): The files of the resolved rustdoc or Clippy toolchain.
         experimental_use_cc_common_link (bool, optional): Whether rules_rust uses cc_common.link to link
             rust binaries.
         include_link_flags (bool, optional): Whether to include flags like `-l` that instruct the linker to search for a library.
@@ -998,7 +1001,7 @@ def collect_inputs(
         runtime_libs = get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_info.type, resolve_cc_runtime_linkage(ctx))
 
     if sysroot_files == None:
-        toolchain_files = [toolchain.all_files]
+        toolchain_files = [toolchain.compile_files]
     else:
         toolchain_files = [sysroot_files, toolchain.support_files]
 
@@ -1010,8 +1013,7 @@ def collect_inputs(
             transitive_crate_outputs,
             crate_info.compile_data,
             dep_info.transitive_proc_macro_data,
-            toolchain.compile_files,
-        ] + ([] if experimental_use_cc_common_link or not is_linking_action else [
+        ] + toolchain_files + ([] if experimental_use_cc_common_link or not is_linking_action else [
             runtime_libs,
         ]) + ([linker_depset] if is_linking_action and not experimental_use_cc_common_link else []),
     )
@@ -1172,6 +1174,8 @@ def construct_arguments(
         build_env_files,
         build_flags_files,
         tool_file,
+        sysroot_anchor = None,
+        tool_flags = [],
         emit = ["link"],
         force_all_deps_direct = False,
         add_flags_for_binary = False,
@@ -1241,6 +1245,11 @@ def construct_arguments(
             `toolchain.rust_doc`, or `clippy_executable`). It is added to the
             `Args` as a `File` so Bazel's path mapping
             (`--experimental_output_paths=strip`) can rewrite its location.
+        sysroot_anchor (File, optional): The anchor of the sysroot to pass as `--sysroot`, when the tool runs
+            from a companion toolchain's sysroot rather than the `rust_toolchain`'s. Defaults to the latter.
+        tool_flags (list, optional): Flags of the tool's own toolchain, such as
+            `rustdoc_toolchain.extra_rustdoc_flags`, added after the `rust_toolchain`'s `extra_rustc_flags`
+            and before `rust_flags`, so that targets and the command line can override them.
         emit (list): Values for the --emit flag to rustc.
         force_all_deps_direct (bool, optional): Whether to pass the transitive rlibs with --extern
             to the commandline as opposed to -L.
@@ -1250,9 +1259,9 @@ def construct_arguments(
             If set to None, no remapping will be applied. On macOS, also adds `-oso_prefix` to strip absolute paths
             from N_OSO linker entries.
         use_json_output (bool): Have rustc emit json and process_wrapper parse json messages to output rendered output.
-        build_metadata (bool): Generate CLI arguments for building *only* .rmeta files. This requires use_json_output.
-        depend_on_metadata (bool, optional): Whether dependencies are metadata (`.rmeta`) rather than objects
-            (`.rlib`). `True` for actions that only emit metadata, `False` to force objects even if metadata is
+        build_metadata (bool): Generate CLI arguments for a hollow .rlib.
+        depend_on_metadata (bool, optional): Whether to use hollow .rlib files for dependencies.
+            `True` for actions that only emit metadata, `False` to force objects even if metadata is
             available, `None` to infer it from the crate type.
         skip_expanding_rustc_env (bool): Whether to skip expanding CrateInfo.rustc_env_attr
         require_explicit_unstable_features (bool): Whether to require all unstable features to be explicitly opted in to using `-Zallow-features=...`.
@@ -2068,7 +2077,9 @@ def rustc_compile(
         mnemonic = "Rustc",
         metadata_mnemonic = "RustcMetadata",
         progress_message = None,
-        metadata_progress_message = None):
+        metadata_progress_message = None,
+        stripped_binary = None,
+        dwp_file = None):
     """Create and run a rustc compile action based on the current rule's attributes
 
     Args:
@@ -2229,14 +2240,6 @@ def rustc_compile(
     if output_o:
         emit.append(("obj", output_o))
 
-    # The full action must not write the `.rmeta` that the metadata action declares,
-    # or on Windows (no sandbox) it hits the read-only file left by that action.
-    emit_full = emit
-    full_rmeta = None
-    if build_metadata and not experimental_use_cc_common_link:
-        full_rmeta = ctx.actions.declare_file("_rmeta_full/" + build_metadata.basename, sibling = build_metadata)
-        emit_full = [("metadata", full_rmeta) if kind == "metadata" else kind for kind in emit]
-
     # Declares the outputs of the rustc compile action.
     # By default this is crate_info.output. If cc_common.link is used, this is
     # output_o because cc_common.link produces crate_info.output.
@@ -2252,11 +2255,19 @@ def rustc_compile(
         elif attr.require_explicit_unstable_features == -1:
             require_explicit_unstable_features = rust_toolchain.require_explicit_unstable_features
 
-    use_split_debuginfo = False
-    if feature_configuration and cc_helper.should_create_per_object_debug_info(
-        feature_configuration,
-        ctx.fragments.cpp,
+    if (
+        ctx.fragments.cpp.fission_active_for_current_compilation_mode() and
+        not rust_toolchain._skip_fission_for_rust and
+        not cc_toolchain
     ):
+        fail(
+            "Split debug info (fission) was requested, which requires a configured `cc_toolchain`, " +
+            "but no `cc_toolchain` was found for target {}. ".format(ctx.label) +
+            "To skip fission for Rust objects and suppress this error, set `--@rules_rust//rust/settings:skip_fission_for_rust`.",
+        )
+
+    use_split_debuginfo = False
+    if _should_create_per_object_debug_info(feature_configuration, ctx.fragments.cpp):
         if rust_toolchain._skip_fission_for_rust:
             use_split_debuginfo = False
         elif rust_toolchain.channel == "nightly":
@@ -2318,7 +2329,7 @@ def rustc_compile(
         toolchain = rust_toolchain,
         tool_file = tool_file,
         cc_toolchain = cc_toolchain,
-        emit = emit_full,
+        emit = emit,
         feature_configuration = feature_configuration,
         crate_info = crate_info,
         dep_info = dep_info,
@@ -2431,11 +2442,6 @@ def rustc_compile(
             args_metadata.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
             compile_inputs_metadata = depset(stamp_inputs, transitive = [compile_inputs_metadata])
 
-    if hasattr(attr, "version") and attr.version != "0.0.0":
-        formatted_version = " v{}".format(attr.version)
-    else:
-        formatted_version = ""
-
     # For a cdylib that might be added as a dependency to a cc_* target on Windows, it is important to include the
     # interface library that rustc generates in the output files.
     interface_library = None
@@ -2461,10 +2467,9 @@ def rustc_compile(
     # for crate types that benefit from having debug information in a separate file.
     pdb_file = None
     dsym_folder = None
-    dwp_file = None
     if (
         crate_info.type in ("cdylib", "bin") and
-        rust_toolchain.target_os in ("darwin", "macos") and
+        rust_toolchain.target_os in ("darwin", "ios", "macos") and
         (
             not use_cc_common_link or
             cc_common.is_enabled(feature_configuration = feature_configuration, feature_name = "generate_dsym_file")
@@ -2506,12 +2511,7 @@ def rustc_compile(
             env = env,
             arguments = args.all,
             mnemonic = mnemonic,
-            progress_message = progress_message or "Compiling Rust {} %{{label}}{} ({} file{})".format(
-                crate_info.type,
-                formatted_version,
-                len(srcs),
-                "" if len(srcs) == 1 else "s",
-            ),
+            progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
             # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
@@ -2524,12 +2524,7 @@ def rustc_compile(
                 env = env,
                 arguments = args_metadata.all,
                 mnemonic = metadata_mnemonic,
-                progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}}{} ({} file{})".format(
-                    crate_info.type,
-                    formatted_version,
-                    len(srcs),
-                    "" if len(srcs) == 1 else "s",
-                ),
+                progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
                 # execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
             )
@@ -2544,12 +2539,7 @@ def rustc_compile(
             env = env,
             arguments = [args.rustc_path, args.rustc_flags],
             mnemonic = mnemonic,
-            progress_message = progress_message or "Compiling Rust (without process_wrapper) {} %{{label}}{} ({} file{})".format(
-                crate_info.type,
-                formatted_version,
-                len(srcs),
-                "" if len(srcs) == 1 else "s",
-            ),
+            progress_message = progress_message or "Compiling Rust (without process_wrapper) {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
             # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
@@ -2573,26 +2563,11 @@ def rustc_compile(
         cco_args["pic_dwo_objects"] = depset([dwo_outputs])  # buildifier: disable=uninitialized
     compilation_outputs = cc_common.create_compilation_outputs(**cco_args)
     debug_context = cc_helper.merge_cc_debug_contexts(compilation_outputs, [])
+    linking_outputs = None
+    dependency_cc_infos = None
     if use_cc_common_link:
-        malloc_library = attr._custom_malloc or attr.malloc
-
-        # Collect the CcInfo values of the standard library and dependencies.
-        dependency_cc_infos = [
-            malloc_library[CcInfo],
-            _get_std_and_alloc_info(
-                ctx,
-                rust_toolchain,
-                crate_info,
-                link_std_dylib,
-            ),
-            rust_toolchain.stdlib_linkflags,
-        ]
+        dependency_cc_infos = _collect_link_cc_infos(ctx, attr, rust_toolchain, crate_info, link_std_dylib)
         linking_contexts = [cc_info.linking_context for cc_info in dependency_cc_infos]
-
-        for dep in crate_info.deps.to_list():
-            for dep_cc_info in _collect_dep_cc_infos(dep):
-                dependency_cc_infos.append(dep_cc_info)
-                linking_contexts.append(dep_cc_info.linking_context)
 
         # In the cc_common.link action we need to pass the name of the final
         # binary (output) relative to the package of this target.
@@ -2661,7 +2636,7 @@ def rustc_compile(
             test_only_target = cc_helper.is_test_target(ctx) or crate_info.is_test,
         )
 
-        if rust_toolchain.target_os == "linux" and cc_helper.should_create_per_object_debug_info(feature_configuration, ctx.fragments.cpp):
+        if not dwp_file and rust_toolchain.target_os == "linux" and _should_create_per_object_debug_info(feature_configuration, ctx.fragments.cpp):
             dwp_file = ctx.actions.declare_file(
                 crate_info.output.basename + ".dwp",
                 sibling = crate_info.output,
@@ -2841,13 +2816,28 @@ def rustc_compile(
         lto_object = output_o if distributed_thin_lto else None,
     )
 
+    providers += _establish_debug_package_info(
+        ctx = ctx,
+        crate_info = crate_info,
+        toolchain = rust_toolchain,
+        cc_toolchain = cc_toolchain,
+        feature_configuration = feature_configuration,
+        compilation_outputs = compilation_outputs,
+        linking_outputs = linking_outputs,
+        dep_cc_infos = dependency_cc_infos,
+        link_std_dylib = link_std_dylib,
+        use_pic = use_pic,
+        stripped_file = stripped_binary,
+        dwp_file = dwp_file,
+    )
+
     output_group_info = {}
 
     if pdb_file:
         output_group_info["pdb_file"] = depset([pdb_file])
     if dsym_folder:
         output_group_info["dsym_folder"] = depset([dsym_folder])
-    if dwp_file:
+    if dwp_file and _should_create_per_object_debug_info(feature_configuration, ctx.fragments.cpp):
         output_group_info["dwp_file"] = depset([dwp_file])
     if build_metadata:
         output_group_info["build_metadata"] = depset([build_metadata])
@@ -2882,7 +2872,9 @@ def rustc_compile_action(
         skip_expanding_rustc_env = False,
         include_coverage = True,
         allowed_unstable_rust_features = None,
-        extra_named_deps = None):
+        extra_named_deps = None,
+        stripped_binary = None,
+        dwp_file = None):
     result = rustc_compile(
         ctx = ctx,
         attr = attr,
@@ -2896,6 +2888,8 @@ def rustc_compile_action(
         include_coverage = include_coverage,
         allowed_unstable_rust_features = allowed_unstable_rust_features,
         extra_named_deps = extra_named_deps,
+        stripped_binary = stripped_binary,
+        dwp_file = dwp_file,
     )
     providers = result.providers
 
@@ -2917,11 +2911,12 @@ def _should_use_rustc_allocator_libraries(toolchain):
         return toolchain._experimental_use_allocator_libraries_with_mangled_symbols_setting
     return bool(use_or_default)
 
-def _collect_dep_cc_infos(ctx, toolchain, crate_info, link_std_dylib):
+def _collect_link_cc_infos(ctx, attr, toolchain, crate_info, link_std_dylib):
     """Collects CcInfo providers for the standard library, allocator, and dependencies.
 
     Args:
         ctx (ctx): The calling rule's context object.
+        attr (struct): Rust compilation attributes, including malloc.
         toolchain (rust_toolchain): The current target's `rust_toolchain`.
         crate_info (CrateInfo): The `CrateInfo` provider of the target crate.
         link_std_dylib (bool): Whether the standard library is dynamically linked.
@@ -2929,7 +2924,7 @@ def _collect_dep_cc_infos(ctx, toolchain, crate_info, link_std_dylib):
     Returns:
         list[CcInfo]: `CcInfo` providers for malloc, std/alloc, stdlib linkflags, and crate dependencies.
     """
-    malloc_library = ctx.attr._custom_malloc or ctx.attr.malloc
+    malloc_library = attr._custom_malloc or attr.malloc
     cc_infos = [
         cc_info
         for cc_info in [
@@ -2940,8 +2935,7 @@ def _collect_dep_cc_infos(ctx, toolchain, crate_info, link_std_dylib):
         if cc_info
     ]
     for dep in crate_info.deps.to_list():
-        if dep.cc_info:
-            cc_infos.append(dep.cc_info)
+        cc_infos.extend(_collect_dep_cc_infos(dep))
     return cc_infos
 
 def _establish_debug_package_info(
@@ -2997,7 +2991,7 @@ def _establish_debug_package_info(
         feature_configuration,
     )
     if dep_cc_infos == None:
-        dep_cc_infos = _collect_dep_cc_infos(ctx, toolchain, crate_info, link_std_dylib)
+        dep_cc_infos = _collect_link_cc_infos(ctx, ctx.attr, toolchain, crate_info, link_std_dylib)
     cc_debug_context = cc_helper.merge_cc_debug_contexts(
         compilation_outputs,
         dep_cc_infos,

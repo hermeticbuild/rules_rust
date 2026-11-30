@@ -39,7 +39,7 @@ def _rustdoc_toolchain_impl(ctx):
         # The sysroot this one was derived from, so consumers can check that
         # the `rust_toolchain` they resolved is the same one.
         rust_sysroot_anchor = rust_toolchain.sysroot_anchor,
-        all_files = sysroot.files,
+        all_files = depset(transitive = [sysroot.files, ctx.attr.rustdoc[DefaultInfo].default_runfiles.files]),
         make_variables = make_variable_info,
         version = rust_toolchain.version,
         iso_date = rust_toolchain.iso_date,
@@ -227,7 +227,7 @@ def rustdoc_toolchain_from_binary(ctx, rust_toolchain, rustdoc):
         rust_sysroot_anchor = rust_toolchain.sysroot_anchor,
         # As for a derived sysroot, `all_files` is the whole tree `rustdoc`
         # runs from, here the `rust_toolchain`'s, plus the tool.
-        all_files = depset([rustdoc], transitive = [rust_toolchain.sysroot_files]),
+        all_files = depset([rustdoc], transitive = [rust_toolchain.sysroot_files, rust_toolchain.rustdoc_runfiles]),
         make_variables = platform_common.TemplateVariableInfo({
             "RUSTDOC": rustdoc.path,
             "RUSTDOC_RLOCATIONPATH": rlocationpath(rustdoc, ctx.workspace_name),

@@ -183,9 +183,8 @@ This toolchain is how the rules know which version of `pyo3` to link against.
             mandatory = True,
         ),
         "pyo3_introspection": attr.label(
-            doc = "The PyO3 introspection library.",
+            doc = "The PyO3 introspection library. Required only when generating Python stubs.",
             providers = [[CrateInfo], [CrateGroupInfo]],
-            mandatory = True,
         ),
     },
 )
@@ -235,7 +234,10 @@ current_rust_pyo3_toolchain = rule(
 )
 
 def _current_rust_pyo3_introspection_toolchain_impl(ctx):
-    return _forward_rust_providers(ctx.toolchains[RUST_PYO3_TOOLCHAIN].pyo3_introspection)
+    target = ctx.toolchains[RUST_PYO3_TOOLCHAIN].pyo3_introspection
+    if target == None:
+        fail("PyO3 stub generation requires pyo3_introspection in the selected rust_pyo3_toolchain. Supply that library or disable stub generation.")
+    return _forward_rust_providers(target)
 
 current_rust_pyo3_introspection_toolchain = rule(
     doc = "A rule for accessing the `rust_pyo3_toolchain.pyo3_introspection` library from the current configuration.",

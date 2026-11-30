@@ -137,68 +137,8 @@ def _resolve_link_std_dylib(ctx):
            enabled and \
            ctx.attr.rust_std[rust_common.stdlib_info].std_dylib != None
 
-def _symlink_sysroot_tree(ctx, name, target, target_files = None):
-    """Generate a set of symlinks to files from another target
-
-    Args:
-        ctx (ctx): The toolchain's context object
-        name (str): The name of the sysroot directory (typically `ctx.label.name`)
-        target (Target): A target providing files to symlink
-        target_files (depset): An optional depset to use in place of `target.files`.
-
-    Returns:
-        depset[File]: A depset of the generated symlink files
-    """
-    tree_files = []
-    if target_files == None:
-        target_files = target.files
-    for file in target_files.to_list():
-        # A target can forward files from other repositories. Strip ../<repo>/
-        # from each external file's short_path to use its repository-relative path.
-        short_path = file.short_path
-        file_path = short_path.split("/", 2)[2] if short_path.startswith("../") else file.path
-        symlink = ctx.actions.declare_file("%s/%s" % (name, file_path))
-
-        ctx.actions.symlink(
-            output = symlink,
-            target_file = file,
-        )
-
-        tree_files.append(symlink)
-
-    return depset(tree_files)
-
-def _symlink_sysroot_bin(ctx, name, directory, target):
-    """Crete a symlink to a target file.
-
-    Args:
-        ctx (ctx): The rule's context object
-        name (str): A common name for the output directory
-        directory (str): The directory under `name` to put the file in
-        target (File): A File object to symlink to
-
-    Returns:
-        File: A newly generated symlink file
-    """
-    symlink = ctx.actions.declare_file("{}/{}/{}".format(
-        name,
-        directory,
-        target.basename,
-    ))
-
-    ctx.actions.symlink(
-        output = symlink,
-        target_file = target,
-        is_executable = True,
-    )
-
-    return symlink
-
 def _default_runfiles_files(target):
-    if not target:
-        return None
-
-    return target[DefaultInfo].default_runfiles.files
+    return target[DefaultInfo].default_runfiles.files if target else depset()
 
 def _generate_sysroot(
         ctx,
@@ -206,15 +146,11 @@ def _generate_sysroot(
         rustc_lib,
         rustdoc = None,
         cargo = None,
-        cargo_runfiles = None,
         clippy = None,
-        clippy_runfiles = None,
         cargo_clippy = None,
-        cargo_clippy_runfiles = None,
         llvm_tools = None,
         rust_std = None,
         rustfmt = None,
-        rustfmt_runfiles = None,
         linker = None,
         rust_objcopy = None):
     """Generate a rust sysroot from collection of toolchain components
@@ -225,15 +161,11 @@ def _generate_sysroot(
         rustc_lib (Target): A collection of Files containing dependencies of `rustc`.
         rustdoc (File, optional): The path to a `rustdoc` executable.
         cargo (File, optional): The path to a `cargo` executable.
-        cargo_runfiles (depset[File], optional): Runtime files for `cargo`.
         cargo_clippy (File, optional): The path to a `cargo-clippy` executable.
-        cargo_clippy_runfiles (depset[File], optional): Runtime files for `cargo-clippy`.
         clippy (File, optional): The path to a `clippy-driver` executable.
-        clippy_runfiles (depset[File], optional): Runtime files for `clippy-driver`.
         llvm_tools (Target, optional): A collection of llvm tools used by `rustc`.
         rust_std (Target, optional): A collection of Files containing Rust standard library components.
         rustfmt (File, optional): The path to a `rustfmt` executable.
-        rustfmt_runfiles (depset[File], optional): Runtime files for `rustfmt`.
         linker (Target, optional): The linker target (e.g. `rust-lld`).
         rust_objcopy (File, optional): The path to a `rust-objcopy` executable.
 
@@ -243,9 +175,8 @@ def _generate_sysroot(
     name = ctx.label.name
 
     direct_files = []
-    transitive_file_sets = []
     tool_files = []
-    tool_runfiles = []
+    transitive_file_sets = []
 
     # Relative paths placed in the tree so far, so that overlapping
     # components (see `symlink_sysroot_tree`) do not claim a path twice.
@@ -262,40 +193,34 @@ def _generate_sysroot(
         transitive_file_sets.extend([sysroot_rustc_lib])
 
     # Rustdoc
-    sysroot_rustdoc = _symlink_sysroot_bin(ctx, name, "bin", rustdoc)
-    tool_files.append(sysroot_rustdoc)
+    sysroot_rustdoc = None
+    if rustdoc:
+        sysroot_rustdoc = symlink_sysroot_bin(ctx = ctx, name = name, directory = "bin", target = rustdoc)
+        tool_files.append(sysroot_rustdoc)
 
     # Clippy
     sysroot_clippy = None
     if clippy:
-        sysroot_clippy = _symlink_sysroot_bin(ctx, name, "bin", clippy)
+        sysroot_clippy = symlink_sysroot_bin(ctx = ctx, name = name, directory = "bin", target = clippy)
         tool_files.append(sysroot_clippy)
-        if clippy_runfiles:
-            tool_runfiles.append(clippy_runfiles)
 
     # Cargo
     sysroot_cargo = None
     if cargo:
-        sysroot_cargo = _symlink_sysroot_bin(ctx, name, "bin", cargo)
+        sysroot_cargo = symlink_sysroot_bin(ctx = ctx, name = name, directory = "bin", target = cargo)
         tool_files.append(sysroot_cargo)
-        if cargo_runfiles:
-            tool_runfiles.append(cargo_runfiles)
 
     # Cargo-clippy
     sysroot_cargo_clippy = None
     if cargo_clippy:
-        sysroot_cargo_clippy = _symlink_sysroot_bin(ctx, name, "bin", cargo_clippy)
+        sysroot_cargo_clippy = symlink_sysroot_bin(ctx = ctx, name = name, directory = "bin", target = cargo_clippy)
         tool_files.append(sysroot_cargo_clippy)
-        if cargo_clippy_runfiles:
-            tool_runfiles.append(cargo_clippy_runfiles)
 
     # Rustfmt
     sysroot_rustfmt = None
     if rustfmt:
-        sysroot_rustfmt = _symlink_sysroot_bin(ctx, name, "bin", rustfmt)
+        sysroot_rustfmt = symlink_sysroot_bin(ctx = ctx, name = name, directory = "bin", target = rustfmt)
         tool_files.append(sysroot_rustfmt)
-        if rustfmt_runfiles:
-            tool_runfiles.append(rustfmt_runfiles)
 
     # Linker
     sysroot_linker = None
@@ -367,17 +292,21 @@ def _generate_sysroot(
         ]),
     )
 
-    compile_files = depset(direct_files, transitive = transitive_file_sets)
-    all_files = depset(tool_files, transitive = [compile_files] + tool_runfiles)
+    # The files of the sysroot tree itself. Companion toolchains derive their
+    # own sysroot from these, so nothing outside the tree belongs here.
+    tree_files = depset(direct_files + [sysroot_anchor], transitive = transitive_file_sets)
+
+    # Files referenced from outside the tree, by `$(location)` expansions in
+    # `stdlib_linkflags` and `extra_rustc_flags`.
+    extra_files = depset(transitive = extra_file_sets)
 
     return struct(
-        all_files = all_files,
+        tool_files = tool_files,
         extra_files = extra_files,
         tree_files = tree_files,
         cargo = sysroot_cargo,
         cargo_clippy = sysroot_cargo_clippy,
         clippy = sysroot_clippy,
-        compile_files = compile_files,
         linker = sysroot_linker,
         rust_std = sysroot_rust_std,
         rustc = sysroot_rustc,
@@ -467,7 +396,6 @@ def _rust_toolchain_impl(ctx):
 
     rust_std = ctx.attr.rust_std
 
-    clippy_runfiles = _default_runfiles_files(ctx.attr.clippy_driver) or depset()
     sysroot = _generate_sysroot(
         ctx = ctx,
         rustc = ctx.file.rustc,
@@ -475,13 +403,9 @@ def _rust_toolchain_impl(ctx):
         rustc_lib = ctx.attr.rustc_lib,
         rust_std = rust_std,
         rustfmt = ctx.file.rustfmt,
-        rustfmt_runfiles = _default_runfiles_files(ctx.attr.rustfmt),
         clippy = ctx.file.clippy_driver,
-        clippy_runfiles = clippy_runfiles,
         cargo = ctx.file.cargo,
-        cargo_runfiles = _default_runfiles_files(ctx.attr.cargo),
         cargo_clippy = ctx.file.cargo_clippy,
-        cargo_clippy_runfiles = _default_runfiles_files(ctx.attr.cargo_clippy),
         llvm_tools = ctx.attr.llvm_tools,
         linker = ctx.attr.linker,
         rust_objcopy = ctx.file.rust_objcopy,
@@ -634,7 +558,19 @@ def _rust_toolchain_impl(ctx):
         )
 
     # Windows GNU rlibs can require dlltool for raw-dylib imports.
-    dlltool_files = [ctx.file.dlltool] if ctx.file.dlltool else []
+    support_files = depset([ctx.file.dlltool] if ctx.file.dlltool else [], transitive = [sysroot.extra_files])
+    compile_files = depset(transitive = [sysroot.tree_files, support_files])
+    clippy_runfiles = _default_runfiles_files(ctx.attr.clippy_driver)
+    cargo_clippy_runfiles = _default_runfiles_files(ctx.attr.cargo_clippy)
+    rustdoc_runfiles = _default_runfiles_files(ctx.attr.rust_doc)
+    all_files = depset(sysroot.tool_files, transitive = [
+        compile_files,
+        clippy_runfiles,
+        cargo_clippy_runfiles,
+        rustdoc_runfiles,
+        _default_runfiles_files(ctx.attr.cargo),
+        _default_runfiles_files(ctx.attr.rustfmt),
+    ])
 
     # Parse the version string once so downstream rules can branch on the
     # semver components without re-parsing. `None` for empty or non-semver
@@ -642,15 +578,17 @@ def _rust_toolchain_impl(ctx):
     version_semver = semver(ctx.attr.version) if _is_semver_string(ctx.attr.version) else None
 
     toolchain = platform_common.ToolchainInfo(
-        all_files = depset(dlltool_files, transitive = [sysroot.all_files]),
+        all_files = all_files,
+        support_files = support_files,
         binary_ext = ctx.attr.binary_ext,
         cargo = sysroot.cargo,
         channel = ctx.attr.channel,
         clippy_driver = sysroot.clippy,
         clippy_runfiles = clippy_runfiles,
         cargo_clippy = sysroot.cargo_clippy,
+        cargo_clippy_runfiles = cargo_clippy_runfiles,
         compilation_mode_opts = compilation_mode_opts,
-        compile_files = depset(dlltool_files, transitive = [sysroot.compile_files]),
+        compile_files = compile_files,
         default_edition = ctx.attr.default_edition,
         dlltool = ctx.file.dlltool,
         dylib_ext = ctx.attr.dylib_ext,
@@ -678,6 +616,7 @@ def _rust_toolchain_impl(ctx):
         lto = lto,
         make_variables = make_variable_info,
         rust_doc = sysroot.rustdoc,
+        rustdoc_runfiles = rustdoc_runfiles,
         rust_std = sysroot.rust_std,
         rust_std_dylib = ctx.attr.rust_std[rust_common.stdlib_info].std_dylib,
         rust_std_paths = depset([file.dirname for file in sysroot.rust_std.to_list()]),

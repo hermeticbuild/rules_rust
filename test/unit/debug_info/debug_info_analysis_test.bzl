@@ -107,6 +107,8 @@ def _define_ios_mock_toolchain():
         binary_ext = "",
         dylib_ext = ".dylib",
         exec_triple = "x86_64-unknown-linux-gnu",
+        linker = ":ios_mock_rustc",
+        process_wrapper = "//util/process_wrapper",
         rust_doc = ":ios_mock_rustdoc",
         rust_std = ":ios_mock_std_libs",
         rustc = ":ios_mock_rustc",

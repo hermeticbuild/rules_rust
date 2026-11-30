@@ -137,7 +137,7 @@ bool replace_environment_placeholders(const char* name,
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv, char** envp) {
   int first_arg_index = 1;
   if (argc > 1 && std::strcmp(argv[1], "--") == 0) {
     first_arg_index = 2;
@@ -159,13 +159,23 @@ int main(int argc, char** argv) {
   const std::string exec_root =
       join_path(join_path(output_base, "execroot"), basename(pwd));
 
-  // SDKROOT may contain ${pwd}, just like rustc arguments. The full process
-  // wrapper expands environment values, so its bootstrap replacement must do
-  // the same before linking the process wrapper itself.
-  if (!replace_environment_placeholders("SDKROOT", pwd, output_base,
-                                        exec_root)) {
-    std::perror("bootstrap_process_wrapper: set SDKROOT");
-    return 1;
+  // setenv and _putenv_s can invalidate envp. Copy the names first.
+  std::vector<std::string> names;
+  for (char** entry = envp; *entry; ++entry) {
+    const char* sep = std::strchr(*entry, '=');
+    if (sep && sep != *entry &&
+        (std::strstr(sep + 1, kPwdPlaceholder) ||
+         std::strstr(sep + 1, kOutputBasePlaceholder) ||
+         std::strstr(sep + 1, kExecRootPlaceholder))) {
+      names.emplace_back(*entry, sep - *entry);
+    }
+  }
+  for (const std::string& name : names) {
+    if (!replace_environment_placeholders(name.c_str(), pwd, output_base,
+                                          exec_root)) {
+      std::perror("bootstrap_process_wrapper: set environment");
+      return 1;
+    }
   }
 
   std::vector<std::string> command_args;

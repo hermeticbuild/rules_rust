@@ -1,7 +1,7 @@
 """Regression tests for toolchains that omit the optional stub dependency."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
-load("//:defs.bzl", "pyo3_extension", "rust_pyo3_toolchain")
+load("//extensions/pyo3:defs.bzl", "pyo3_extension", "rust_pyo3_toolchain")
 
 def _stubs_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -21,9 +21,9 @@ def _stub_test(global_stubs, introspection, expect_failure = False):
         expect_failure = expect_failure,
         attrs = {"expect_stubs": attr.bool()},
         config_settings = {
-            str(Label("//settings:experimental_stubgen")): global_stubs,
+            str(Label("//extensions/pyo3/settings:experimental_stubgen")): global_stubs,
             "//command_line_option:extra_toolchains": [str(Label(
-                "//toolchains:rust_toolchain" if introspection else "//test/stubs:without_introspection_toolchain",
+                "//extensions/pyo3/toolchains:rust_toolchain" if introspection else "//extensions/pyo3/test/stubs:without_introspection_toolchain",
             ))],
         },
     )
@@ -43,13 +43,14 @@ def optional_introspection_test_suite(name):
     """
     rust_pyo3_toolchain(
         name = "without_introspection",
-        pyo3 = "@rpyo3c//:pyo3",
+        # These analysis tests only require a CrateInfo provider.
+        pyo3 = "//rust/runfiles",
         tags = ["manual"],
     )
     native.toolchain(
         name = "without_introspection_toolchain",
         toolchain = ":without_introspection",
-        toolchain_type = "//:rust_toolchain_type",
+        toolchain_type = "//extensions/pyo3:rust_toolchain_type",
     )
 
     tests = []

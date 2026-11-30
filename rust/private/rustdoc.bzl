@@ -18,6 +18,7 @@ load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("//rust/private:common.bzl", "rust_common")
 load("//rust/private:providers.bzl", "LintsInfo")
 load("//rust/private:rustc.bzl", "collect_deps", "collect_inputs", "construct_arguments", "get_cc_toolchain_runtime_libs")
+load("//rust/private:rustdoc_toolchain.bzl", "find_rustdoc")
 load(
     "//rust/private:utils.bzl",
     "dedent",
@@ -133,10 +134,11 @@ def rustdoc_compile_action(
         dep_info = dep_info,
         build_info = build_info,
         lint_files = lint_files,
-        # If this is a rustdoc test, we need to depend on rlibs rather than .rmeta.
-        force_depend_on_objects = is_test,
+        # rustdoc links doctests against full dependency rlibs.
+        depend_on_metadata = False if is_test else None,
         include_link_flags = False,
         force_link_inputs = is_test,
+        sysroot_files = rustdoc_toolchain.all_files,
         runtime_libs = runtime_libs,
     )
 
@@ -150,8 +152,10 @@ def rustdoc_compile_action(
         ctx = ctx,
         attr = ctx.attr,
         file = ctx.file,
-        toolchain = toolchain,
-        tool_file = toolchain.rust_doc,
+        toolchain = rust_toolchain,
+        tool_file = rustdoc_toolchain.rustdoc,
+        sysroot_anchor = rustdoc_toolchain.sysroot_anchor,
+        tool_flags = rustdoc_toolchain.extra_rustdoc_flags,
         cc_toolchain = cc_toolchain,
         feature_configuration = feature_configuration,
         crate_info = rustdoc_crate_info,
@@ -167,7 +171,7 @@ def rustdoc_compile_action(
         remap_path_prefix = None,
         add_flags_for_binary = True,
         include_link_flags = is_test,
-        force_depend_on_objects = is_test,
+        depend_on_metadata = False if is_test else None,
         skip_expanding_rustc_env = True,
         runtime_libs = runtime_libs,
     )
@@ -176,13 +180,13 @@ def rustdoc_compile_action(
     all_inputs = depset([crate_info.output], transitive = [compile_inputs, depset(html_input_files)])
 
     return struct(
-        executable = toolchain.process_wrapper,
+        executable = rust_toolchain.process_wrapper,
         inputs = all_inputs,
         env = env,
         arguments = args.all,
         process_wrapper_flags = args.process_wrapper_flags,
         supports_path_mapping = args.supports_path_mapping,
-        tools = [toolchain.rust_doc],
+        tools = [rustdoc_toolchain.rustdoc],
     )
 
 def _zip_action(ctx, input_dir, output_zip):

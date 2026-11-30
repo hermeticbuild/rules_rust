@@ -409,6 +409,7 @@ def _fake_rust_toolchain(name, version):
         default_edition = "2021",
         dylib_ext = ".so",
         exec_triple = "x86_64-unknown-linux-gnu",
+        process_wrapper = "@rules_rust//util/process_wrapper",
         rust_doc = mock_rustdoc,
         rust_std = std_libs,
         rustc = mock_rustc,
