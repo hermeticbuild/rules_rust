@@ -239,8 +239,8 @@ def _rust_library_common(ctx, crate_type):
         )
         rustc_rmeta_output = generate_output_diagnostics(ctx, toolchain, rust_metadata)
         metadata_supports_pipelining = (
-            can_use_metadata_for_pipelining(toolchain, crate_type) and
-            not disable_pipelining
+            not disable_pipelining and
+            can_use_metadata_for_pipelining(toolchain, crate_type)
         )
 
     deps = transform_deps(deps)
