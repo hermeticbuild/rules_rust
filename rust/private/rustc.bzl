@@ -910,7 +910,7 @@ def collect_inputs(
         lint_files (list): List of files with rustc args for the Crate's lint settings.
         depend_on_metadata (bool, optional): Whether to use metadata or objects for crate dependencies.
             Defaults to using metadata for library dependencies of rlib and lib targets.
-        sysroot_files (depset, optional): The files of the resolved rustdoc or Clippy toolchain.
+        sysroot_files (depset, optional): Sysroot files for this action, combined with toolchain.support_files.
         experimental_use_cc_common_link (bool, optional): Whether rules_rust uses cc_common.link to link
             rust binaries.
         include_link_flags (bool, optional): Whether to include flags like `-l` that instruct the linker to search for a library.
@@ -1176,6 +1176,7 @@ def construct_arguments(
         build_flags_files,
         tool_file,
         sysroot_anchor = None,
+        rust_std = None,
         tool_flags = [],
         emit = ["link"],
         force_all_deps_direct = False,
@@ -1246,8 +1247,8 @@ def construct_arguments(
             `toolchain.rust_doc`, or `clippy_executable`). It is added to the
             `Args` as a `File` so Bazel's path mapping
             (`--experimental_output_paths=strip`) can rewrite its location.
-        sysroot_anchor (File, optional): The anchor of the sysroot to pass as `--sysroot`, when the tool runs
-            from a companion toolchain's sysroot rather than the `rust_toolchain`'s. Defaults to the latter.
+        sysroot_anchor (File, optional): File whose directory to pass as `--sysroot`. Defaults to the generated sysroot.
+        rust_std (depset, optional): Standard library files whose directories to pass with `-L`. Defaults to the generated stdlib.
         tool_flags (list, optional): Flags of the tool's own toolchain, such as
             `rustdoc_toolchain.extra_rustdoc_flags`, added after the `rust_toolchain`'s `extra_rustc_flags`
             and before `rust_flags`, so that targets and the command line can override them.
@@ -1542,7 +1543,7 @@ def construct_arguments(
     # underlying `File`s with a `map_each` so Bazel's path mapping
     # (`--experimental_output_paths=strip`) can rewrite the dirnames.
     rustc_flags.add_all(
-        toolchain.rust_std,
+        rust_std if rust_std != None else toolchain.rust_std,
         before_each = "-L",
         map_each = _get_dirname,
         uniquify = True,
@@ -2214,8 +2215,14 @@ def rustc_compile(
     profiling_dir, profiling_flags = setup_zself_profile(ctx, crate_info)
     rust_flags = rust_flags + profiling_flags
 
+    # Use the same stdlib for --sysroot and -L. Otherwise rustc can select
+    # different file names when a remote executor materializes symlinks.
+    sysroot = None
+    if rust_toolchain._toolchain_generated_sysroot and tool_file == rust_toolchain.rustc:
+        sysroot = getattr(rust_toolchain, "rustc_sysroot", None)
     compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs = collect_inputs(
         ctx = ctx,
+        sysroot_files = sysroot.files if sysroot else None,
         file = file,
         files = files,
         linkstamps = linkstamps,
@@ -2329,6 +2336,8 @@ def rustc_compile(
         file = file,
         toolchain = rust_toolchain,
         tool_file = tool_file,
+        sysroot_anchor = sysroot.anchor if sysroot else None,
+        rust_std = sysroot.rust_std if sysroot else None,
         cc_toolchain = cc_toolchain,
         emit = emit,
         feature_configuration = feature_configuration,
@@ -2365,6 +2374,8 @@ def rustc_compile(
             file = file,
             toolchain = rust_toolchain,
             tool_file = tool_file,
+            sysroot_anchor = sysroot.anchor if sysroot else None,
+            rust_std = sysroot.rust_std if sysroot else None,
             cc_toolchain = cc_toolchain,
             emit = metadata_emit,
             feature_configuration = feature_configuration,

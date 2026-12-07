@@ -98,6 +98,7 @@ def _rust_stdlib_filegroup_impl(ctx):
         ),
         rust_common.stdlib_info(
             std_rlibs = std_rlibs,
+            sysroot_anchor = ctx.file.sysroot_anchor,
             dot_a_files = dot_a_files,
             between_alloc_and_core_files = between_alloc_and_core_files,
             core_files = core_files,
@@ -123,6 +124,13 @@ rust_stdlib_filegroup = rule(
             allow_files = True,
             doc = "The list of targets/files that are components of the rust-stdlib file group",
             mandatory = True,
+        ),
+        "sysroot_anchor": attr.label(
+            allow_single_file = True,
+            doc = (
+                "A file at the root of a prebuilt sysroot whose srcs are already under " +
+                "lib/rustlib/<target>/lib. When set, rustc uses that directory tree directly."
+            ),
         ),
     },
 )
@@ -266,8 +274,23 @@ def _generate_sysroot(
 
     # Rust standard library
     sysroot_rust_std = None
+    rustc_sysroot = None
     extra_file_sets = []
     if rust_std:
+        # rustc can use a prebuilt stdlib directly. Keep the complete generated
+        # tree for Cargo build scripts, companion tools and $(RUST_SYSROOT).
+        anchor = getattr(rust_std[rust_common.stdlib_info], "sysroot_anchor", None)
+
+        # Flags referencing $(RUST_SYSROOT) or $(RUST_SYSROOT_SHORT) may
+        # name files in the generated tree, so keep that tree as an input.
+        flags = ctx.attr.extra_rustc_flags + ctx.attr.extra_exec_rustc_flags + ctx.attr.stdlib_linkflags
+        if anchor and not any(["$(RUST_SYSROOT" in flag for flag in flags]):
+            rustc_sysroot = struct(
+                anchor = anchor,
+                files = depset(direct_files + [anchor], transitive = transitive_file_sets),
+                rust_std = rust_std.files,
+            )
+
         sysroot_rust_std = symlink_sysroot_tree(ctx = ctx, name = name, target = rust_std, declared = declared)
         transitive_file_sets.extend([sysroot_rust_std])
 
@@ -304,6 +327,7 @@ def _generate_sysroot(
         tool_files = tool_files,
         extra_files = extra_files,
         tree_files = tree_files,
+        rustc_sysroot = rustc_sysroot,
         cargo = sysroot_cargo,
         cargo_clippy = sysroot_cargo_clippy,
         clippy = sysroot_clippy,
@@ -621,6 +645,7 @@ def _rust_toolchain_impl(ctx):
         rust_std_dylib = ctx.attr.rust_std[rust_common.stdlib_info].std_dylib,
         rust_std_paths = depset([file.dirname for file in sysroot.rust_std.to_list()]),
         rustc = sysroot.rustc,
+        rustc_sysroot = sysroot.rustc_sysroot,
         rustc_lib = sysroot.rustc_lib,
         rustfmt = sysroot.rustfmt,
         staticlib_ext = ctx.attr.staticlib_ext,

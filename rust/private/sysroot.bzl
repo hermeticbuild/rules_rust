@@ -107,7 +107,10 @@ symlinks under a nested package root.
 
 `rust_toolchain` has generated its sysroot this way since #1119, passed it
 as `--sysroot` since #2223 and done so by default since #2277. Companion
-toolchains derive theirs from it with `derive_sysroot`.
+toolchains derive theirs from it with `derive_sysroot`. When
+`rust_stdlib_filegroup.sysroot_anchor` identifies a prebuilt standard library,
+`rustc_compile` can pass that directory as `--sysroot` and omit the generated
+stdlib symlinks. The compiler and its tools remain in the default sysroot.
 """
 
 load("//rust/private:common.bzl", "rust_common")

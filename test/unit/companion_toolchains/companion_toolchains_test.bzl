@@ -35,7 +35,7 @@ def _assert_no_inputs_named(env, action, names):
         )
 
 def _assert_single_sysroot(env, action):
-    """Assert `action` depends on exactly one generated sysroot, identified by its `rust.sysroot` anchor."""
+    """Assert `action` depends on exactly one sysroot, identified by its `rust.sysroot` anchor."""
     anchors = [file.path for file in action.inputs.to_list() if file.basename == "rust.sysroot"]
     asserts.equals(env, 1, len(anchors), "{} action should depend on one sysroot, got {}".format(action.mnemonic, anchors))
     return anchors[0].removesuffix("/rust.sysroot") if len(anchors) == 1 else None
@@ -158,6 +158,25 @@ def _toolchains_setting(names):
             for name in names
         ],
     }
+
+def _prebuilt_sysroot_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    action = _find_action(analysistest.target_under_test(env).actions, "Rustc")
+    root = _assert_single_sysroot(env, action)
+    if root:
+        asserts.true(env, "/stdlib/" in root)
+        asserts.equals(env, ["--sysroot=" + root], [arg for arg in action.argv if arg.startswith("--sysroot=")])
+        core = [f for f in action.inputs.to_list() if f.basename.startswith("libcore-") and f.extension == "rlib"]
+        asserts.equals(env, 1, len(core))
+        if core:
+            asserts.true(env, core[0].dirname.startswith(root + "/lib/rustlib/"))
+            asserts.true(env, core[0].dirname in [action.argv[i + 1] for i, arg in enumerate(action.argv) if arg == "-L"])
+    return analysistest.end(env)
+
+prebuilt_sysroot_test = analysistest.make(
+    _prebuilt_sysroot_test_impl,
+    config_settings = _toolchains_setting(["symlinked_distribution_rust"]),
+)
 
 # The flagged companions are bound to the symlinked distribution's
 # `rust_toolchain`, so that one is registered first too.
@@ -468,6 +487,11 @@ def companion_toolchains_test_suite(name):
         target_under_test = ":lib",
     )
 
+    prebuilt_sysroot_test(
+        name = "prebuilt_sysroot_test",
+        target_under_test = ":lib",
+    )
+
     clippy_uses_clippy_toolchain_test(
         name = "clippy_uses_clippy_toolchain_test",
         target_under_test = ":lib",
@@ -573,6 +597,7 @@ def companion_toolchains_test_suite(name):
         name = name,
         tests = [
             ":rustc_excludes_companion_tools_test",
+            ":prebuilt_sysroot_test",
             ":clippy_uses_clippy_toolchain_test",
             ":rustdoc_uses_rustdoc_toolchain_test",
             ":build_script_uses_rust_sysroot_test",
