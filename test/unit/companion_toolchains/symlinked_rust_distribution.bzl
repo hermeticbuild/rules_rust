@@ -83,6 +83,7 @@ rust_stdlib_filegroup(
         ],
         allow_empty = True,
     ),
+    sysroot_anchor = "rust.sysroot",
 )
 """
 
@@ -128,6 +129,7 @@ def _symlinked_rust_distribution_impl(rctx):
         dylib_ext = dylib_ext,
         triple = triple,
     ))
+    rctx.file("stdlib/{}/rust.sysroot".format(triple), "", executable = False)
     rctx.file("stdlib/{}/BUILD.bazel".format(triple), _STDLIB_BUILD.format(
         dylib_ext = dylib_ext,
         staticlib_ext = staticlib_ext,

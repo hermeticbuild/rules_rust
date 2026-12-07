@@ -149,6 +149,7 @@ StdLibInfo = provider(
         "std_dylib": "File: libstd.so file",
         "std_files": "Depset[File]: `.a` files associated with the `std` module.",
         "std_rlibs": "List[File]: All `.rlib` files",
+        "sysroot_anchor": "File or None: A file at the root of a ready-to-use standard library distribution.",
         "test_files": "Depset[File]: `.a` files associated with the `test` module.",
     },
 )
