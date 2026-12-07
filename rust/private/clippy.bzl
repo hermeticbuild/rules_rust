@@ -110,6 +110,22 @@ def get_clippy_ready_crate_info(target, aspect_ctx = None):
     else:
         return None
 
+def clippy_config_directory(config):
+    """Validate the configuration and return the directory Clippy should search.
+
+    Args:
+        config (File): The Clippy configuration file.
+
+    Returns:
+        str: The directory for `CLIPPY_CONF_DIR`, relative to the action root.
+    """
+
+    # Clippy silently uses defaults if the configuration has any other name.
+    valid_names = [".clippy.toml", "clippy.toml"]
+    if config.basename not in valid_names:
+        fail("The clippy config file must be named one of: {}".format(valid_names))
+    return config.dirname
+
 def rust_clippy_action(
         ctx,
         clippy_executable = None,
@@ -269,12 +285,7 @@ def rust_clippy_action(
         # and consume the output. Some clippy lints are denials, so we cap everything at warn.
         args.rustc_flags.add("--cap-lints=warn")
 
-    # Upstream clippy requires one of these two filenames or it silently uses
-    # the default config. Enforce the naming so users are not confused.
-    valid_config_file_names = [".clippy.toml", "clippy.toml"]
-    if config.basename not in valid_config_file_names:
-        fail("The clippy config file must be named one of: {}".format(valid_config_file_names))
-    env["CLIPPY_CONF_DIR"] = "${{pwd}}/{}".format(config.dirname)
+    env["CLIPPY_CONF_DIR"] = "${{pwd}}/{}".format(clippy_config_directory(config))
     compile_inputs = depset([config], transitive = [compile_inputs])
 
     ctx.actions.run(

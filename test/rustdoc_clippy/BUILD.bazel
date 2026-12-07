@@ -1,0 +1,30 @@
+load("//rust:defs.bzl", "rust_doc_test", "rust_library")
+load(":lint_fixture.bzl", "lint_fixture")
+
+lint_fixture(name = "doctest_lints")
+
+rust_library(
+    name = "lib",
+    srcs = ["lib.rs"],
+    crate_name = "rustdoc_clippy_fixture",
+    edition = "2021",
+    lint_config = ":doctest_lints",
+)
+
+rust_doc_test(
+    name = "clippy_test",
+    clippy = True,
+    crate = ":lib",
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + select({
+        ":nightly": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+config_setting(
+    name = "nightly",
+    flag_values = {"//rust/toolchain/channel:channel": "nightly"},
+)
