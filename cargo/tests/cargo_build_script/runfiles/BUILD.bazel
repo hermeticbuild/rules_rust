@@ -38,3 +38,22 @@ rust_test(
     edition = "2021",
     deps = [":build_rs"],
 )
+
+cargo_build_script(
+    name = "workspace_build_rs",
+    srcs = ["workspace_layout.rs"],
+    crate_root = "workspace_layout.rs",
+    data = [
+        ":data_txt",
+        "//cargo/tests/cargo_build_script/compile_data:data.txt",
+    ],
+    edition = "2021",
+    features = ["cargo-workspace-layout"],
+)
+
+rust_test(
+    name = "workspace_layout_test",
+    srcs = ["test.rs"],
+    edition = "2021",
+    deps = [":workspace_build_rs"],
+)
