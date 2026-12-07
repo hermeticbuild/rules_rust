@@ -516,7 +516,7 @@ def _cargo_build_script_impl(ctx):
     # https://github.com/bazelbuild/bazel/issues/15486
     # In a Cargo workspace, scripts can open declared inputs relative to a
     # parent of their crate. Stage those inputs and the crate under one root.
-    preserve_workspace_layout = _feature_enabled(ctx, "cargo-workspace-layout")
+    preserve_workspace_layout = ctx.attr.preserve_workspace_layout
 
     # Bare short paths belong to the main repo, even for an external crate.
     runfiles_workspace_name = ctx.workspace_name if preserve_workspace_layout else workspace_name
@@ -948,6 +948,10 @@ cargo_build_script = rule(
         ),
         "pkg_name": attr.string(
             doc = "The name of package being compiled, if not derived from `name`.",
+        ),
+        "preserve_workspace_layout": attr.bool(
+            default = False,
+            doc = "Keep declared files from the crate's repository at their paths relative to the crate directory.",
         ),
         "rustc_flags": attr.string_list(
             doc = dedent("""\
