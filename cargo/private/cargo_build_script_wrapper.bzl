@@ -155,7 +155,9 @@ def cargo_build_script(
             `@rules_rust//cargo/settings:use_cc_toolchain` will be used to determine this value.
         use_default_shell_env (bool, optional): Whether or not to include the default shell environment for the build script action. If unset the global
             setting `@rules_rust//cargo/settings:use_default_shell_env` will be used to determine this value.
-        data (list, optional): Files needed by the build script.
+        data (list, optional): Files needed by the build script. Set
+            `features = ["cargo-workspace-layout"]` to read data from the same
+            repository by its path relative to the crate, including `../` paths.
         compile_data (list, optional): Files needed for the compilation of the build script.
         tools (list, optional): Tools (executables) needed by the build script.
         links (str, optional): Name of the native library this crate links against.

@@ -514,15 +514,23 @@ def _cargo_build_script_impl(ctx):
     # dependent actions. Instead, an explicit directory should be created
     # until more reliable functionality is implemented in Bazel:
     # https://github.com/bazelbuild/bazel/issues/15486
+    # In a Cargo workspace, scripts can open declared inputs relative to a
+    # parent of their crate. Stage those inputs and the crate under one root.
+    preserve_workspace_layout = _feature_enabled(ctx, "cargo-workspace-layout")
+
+    # Bare short paths belong to the main repo, even for an external crate.
+    runfiles_workspace_name = ctx.workspace_name if preserve_workspace_layout else workspace_name
     runfiles_dir, runfiles_inputs, runfiles_args = _create_runfiles_dir(
         ctx = ctx,
         script = script_target,
         data_runfiles = ctx.attr.data_runfiles,
         retain_list = ctx.attr._cargo_manifest_dir_filename_suffixes_to_retain[BuildSettingInfo].value,
-        workspace_name = workspace_name,
-        manifest_rlocation_prefix = _manifest_rlocation_prefix(workspace_name, ctx.label.package),
+        workspace_name = runfiles_workspace_name,
+        manifest_rlocation_prefix = _manifest_rlocation_prefix(workspace_name, "" if preserve_workspace_layout else ctx.label.package),
     )
     manifest_dir = paths.join(runfiles_dir.path, _CARGO_MANIFEST_DIR)
+    if preserve_workspace_layout and ctx.label.package:
+        manifest_dir = paths.join(manifest_dir, ctx.label.package)
 
     pkg_name = ctx.attr.pkg_name
     if pkg_name == "":
