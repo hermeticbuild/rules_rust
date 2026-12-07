@@ -52,6 +52,7 @@ def cargo_build_script(
         use_cc_toolchain = None,
         use_default_shell_env = None,
         data = [],
+        preserve_workspace_layout = False,
         compile_data = [],
         tools = [],
         links = None,
@@ -155,9 +156,10 @@ def cargo_build_script(
             `@rules_rust//cargo/settings:use_cc_toolchain` will be used to determine this value.
         use_default_shell_env (bool, optional): Whether or not to include the default shell environment for the build script action. If unset the global
             setting `@rules_rust//cargo/settings:use_default_shell_env` will be used to determine this value.
-        data (list, optional): Files needed by the build script. Set
-            `features = ["cargo-workspace-layout"]` to read data from the same
-            repository by its path relative to the crate, including `../` paths.
+        data (list, optional): Files needed by the build script.
+        preserve_workspace_layout (bool, optional): Keep declared files from the crate's repository
+            at their paths relative to the crate directory, so the script can open paths such as
+            `../LICENSE`. Defaults to False to keep the manifest directory path short.
         compile_data (list, optional): Files needed for the compilation of the build script.
         tools (list, optional): Tools (executables) needed by the build script.
         links (str, optional): Name of the native library this crate links against.
@@ -258,6 +260,7 @@ def cargo_build_script(
         data_runfiles = ":{}-".format(name),
         data = data,
         tools = tools,
+        preserve_workspace_layout = preserve_workspace_layout,
         target_compilation_mode = _TARGET_COMPILATION_MODE,
         crate_features = crate_features,
         version = version,

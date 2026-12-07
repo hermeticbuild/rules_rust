@@ -48,7 +48,7 @@ cargo_build_script(
         "//cargo/tests/cargo_build_script/compile_data:data.txt",
     ],
     edition = "2021",
-    features = ["cargo-workspace-layout"],
+    preserve_workspace_layout = True,
 )
 
 rust_test(
