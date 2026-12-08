@@ -402,6 +402,20 @@ def _rlocationpath(file, workspace_name):
 
     return "{}/{}".format(workspace_name, file.short_path)
 
+def _workspace_file_prefix(crate_prefix, files, main_workspace):
+    parts = crate_prefix.split("/")
+    for file in files:
+        directory = _rlocationpath(file, main_workspace).split("/")[:-1]
+        if not directory or directory[0] != parts[0]:
+            fail("workspace_files entry {} is outside the crate repository {}".format(file.short_path, parts[0]))
+        length = min(len(parts), len(directory))
+        for i in range(length):
+            if parts[i] != directory[i]:
+                length = i
+                break
+        parts = parts[:length]
+    return "/".join(parts)
+
 def _manifest_dir_rlocationpath(rlocationpath, manifest_rlocation_prefix):
     prefix = manifest_rlocation_prefix + "/"
     if rlocationpath == manifest_rlocation_prefix:
@@ -459,7 +473,7 @@ def _create_runfiles_dir(
     script_rf = script[DefaultInfo].default_runfiles
     data_rf = data_runfiles[DefaultInfo].default_runfiles
 
-    all_runfiles_files = depset(transitive = [script_rf.files, data_rf.files])
+    all_runfiles_files = depset(ctx.files.workspace_files, transitive = [script_rf.files, data_rf.files])
 
     args = ctx.actions.args()
     args.use_param_file("--cargo_manifest_args=@%s", use_always = True)
@@ -495,7 +509,8 @@ def _cargo_build_script_impl(ctx):
     compilation_mode_opt_level = get_compilation_mode_opts(ctx, toolchain).opt_level
 
     script_data = []
-    for target in ctx.attr.data:
+    data_targets = ctx.attr.data + ctx.attr.workspace_files
+    for target in data_targets:
         script_data.append(target[DefaultInfo].files)
         script_data.append(target[DefaultInfo].default_runfiles.files)
 
@@ -516,21 +531,22 @@ def _cargo_build_script_impl(ctx):
     # https://github.com/bazelbuild/bazel/issues/15486
     # In a Cargo workspace, scripts can open declared inputs relative to a
     # parent of their crate. Stage those inputs and the crate under one root.
-    preserve_workspace_layout = ctx.attr.preserve_workspace_layout
+    crate_prefix = _manifest_rlocation_prefix(workspace_name, ctx.label.package)
+    prefix = _workspace_file_prefix(crate_prefix, ctx.files.workspace_files, ctx.workspace_name)
 
     # Bare short paths belong to the main repo, even for an external crate.
-    runfiles_workspace_name = ctx.workspace_name if preserve_workspace_layout else workspace_name
+    runfiles_workspace_name = ctx.workspace_name if ctx.files.workspace_files else workspace_name
     runfiles_dir, runfiles_inputs, runfiles_args = _create_runfiles_dir(
         ctx = ctx,
         script = script_target,
         data_runfiles = ctx.attr.data_runfiles,
         retain_list = ctx.attr._cargo_manifest_dir_filename_suffixes_to_retain[BuildSettingInfo].value,
         workspace_name = runfiles_workspace_name,
-        manifest_rlocation_prefix = _manifest_rlocation_prefix(workspace_name, "" if preserve_workspace_layout else ctx.label.package),
+        manifest_rlocation_prefix = prefix,
     )
     manifest_dir = paths.join(runfiles_dir.path, _CARGO_MANIFEST_DIR)
-    if preserve_workspace_layout and ctx.label.package:
-        manifest_dir = paths.join(manifest_dir, ctx.label.package)
+    if prefix != crate_prefix:
+        manifest_dir = paths.join(manifest_dir, crate_prefix[len(prefix) + 1:])
 
     pkg_name = ctx.attr.pkg_name
     if pkg_name == "":
@@ -708,7 +724,7 @@ def _cargo_build_script_impl(ctx):
             variables = getattr(target[platform_common.TemplateVariableInfo], "variables", depset([]))
             known_variables.update(variables)
 
-    data_labels = {str(t.label): True for t in ctx.attr.data}
+    data_labels = {str(t.label): True for t in data_targets}
     for t in ctx.attr.tools:
         if str(t.label) in data_labels:
             fail("Tool {} also appears in data. tools and data must not overlap.".format(t.label))
@@ -719,7 +735,7 @@ def _cargo_build_script_impl(ctx):
             ctx,
             ctx.attr.build_script_env,
             deduplicate(
-                ctx.attr.data +
+                data_targets +
                 getattr(ctx.attr, "compile_data", []) +
                 ctx.attr.tools,
             ),
@@ -949,9 +965,9 @@ cargo_build_script = rule(
         "pkg_name": attr.string(
             doc = "The name of package being compiled, if not derived from `name`.",
         ),
-        "preserve_workspace_layout": attr.bool(
-            default = False,
-            doc = "Keep declared files from the crate's repository at their paths relative to the crate directory.",
+        "workspace_files": attr.label_list(
+            allow_files = True,
+            doc = "Inputs that build.rs opens relative to its crate directory.",
         ),
         "rustc_flags": attr.string_list(
             doc = dedent("""\
