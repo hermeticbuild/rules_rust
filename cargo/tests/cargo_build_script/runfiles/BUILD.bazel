@@ -42,8 +42,12 @@ rust_test(
 cargo_build_script(
     name = "workspace_build_rs",
     srcs = ["workspace_layout.rs"],
+    build_script_env = {"VERSION_FILE": "$(execpath //:version.bzl)"},
     crate_root = "workspace_layout.rs",
-    data = [":data_txt"],
+    data = [
+        ":data_txt",
+        "//:version.bzl",
+    ],
     edition = "2021",
     workspace_files = ["//cargo/tests/cargo_build_script/compile_data:data.txt"],
 )
