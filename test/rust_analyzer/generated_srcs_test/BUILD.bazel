@@ -21,6 +21,19 @@ rust_test(
     crate = ":generated_srcs",
 )
 
+rust_generated_src(
+    name = "generated_root_rs",
+    out = "generated_root.rs",
+    content = "pub fn forty_two() -> i32 { 42 }\n",
+)
+
+# Its root is generated and is its only src, like a rust_prost_library crate's.
+rust_library(
+    name = "generated_crate_root",
+    srcs = [":generated_root_rs"],
+    edition = "2021",
+)
+
 rust_test(
     name = "rust_project_json_test",
     srcs = ["rust_project_json_test.rs"],
