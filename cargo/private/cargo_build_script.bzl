@@ -402,6 +402,23 @@ def _rlocationpath(file, workspace_name):
 
     return "{}/{}".format(workspace_name, file.short_path)
 
+def _data_prefix(crate_prefix, repository, data, main_workspace):
+    """Keep same-repository data at its original path relative to the crate."""
+    prefix = crate_prefix
+    for file in data:
+        if prefix == repository:
+            break
+        path = _rlocationpath(file, main_workspace)
+        if path.startswith(prefix + "/") or not path.startswith(repository + "/"):
+            continue
+        common = []
+        for crate_part, file_part in zip(prefix.split("/"), path.split("/")[:-1]):
+            if crate_part != file_part:
+                break
+            common.append(crate_part)
+        prefix = "/".join(common)
+    return prefix
+
 def _manifest_dir_rlocationpath(rlocationpath, manifest_rlocation_prefix):
     prefix = manifest_rlocation_prefix + "/"
     if rlocationpath == manifest_rlocation_prefix:
@@ -514,15 +531,19 @@ def _cargo_build_script_impl(ctx):
     # dependent actions. Instead, an explicit directory should be created
     # until more reliable functionality is implemented in Bazel:
     # https://github.com/bazelbuild/bazel/issues/15486
+    crate_prefix = _manifest_rlocation_prefix(workspace_name, ctx.label.package)
+    prefix = _data_prefix(crate_prefix, workspace_name, ctx.files.data, ctx.workspace_name)
     runfiles_dir, runfiles_inputs, runfiles_args = _create_runfiles_dir(
         ctx = ctx,
         script = script_target,
         data_runfiles = ctx.attr.data_runfiles,
         retain_list = ctx.attr._cargo_manifest_dir_filename_suffixes_to_retain[BuildSettingInfo].value,
-        workspace_name = workspace_name,
-        manifest_rlocation_prefix = _manifest_rlocation_prefix(workspace_name, ctx.label.package),
+        workspace_name = ctx.workspace_name,
+        manifest_rlocation_prefix = prefix,
     )
     manifest_dir = paths.join(runfiles_dir.path, _CARGO_MANIFEST_DIR)
+    if prefix != crate_prefix:
+        manifest_dir = paths.join(manifest_dir, crate_prefix[len(prefix) + 1:])
 
     pkg_name = ctx.attr.pkg_name
     if pkg_name == "":
