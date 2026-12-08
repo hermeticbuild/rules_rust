@@ -127,7 +127,7 @@ def _proc_macro_without_dylib_test_impl(ctx):
     # UEFI does not support dynamic libraries, but proc macros may still be
     # analyzed in the target configuration before they are built for exec.
     toolchain = struct(dylib_ext = "", target_triple = "x86_64-unknown-uefi", target_os = "uefi", target_arch = "x86_64", target_abi = "")
-    asserts.equals(env, "libderive-123.so", determine_lib_name("derive", "proc-macro", toolchain, "123"))
+    asserts.equals(env, "libderive-123", determine_lib_name("derive", "proc-macro", toolchain, "123"))
 
     # Platforms that support dynamic libraries retain their native extension.
     for extension in [".so", ".dylib", ".dll"]:

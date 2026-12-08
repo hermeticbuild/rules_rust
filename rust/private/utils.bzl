@@ -879,13 +879,6 @@ def determine_lib_name(name, crate_type, toolchain, lib_hash = None):
     prefix = ""
     if crate_type in ("dylib", "cdylib", "proc-macro"):
         extension = toolchain.dylib_ext
-
-        # Proc macros are only ever built for the exec platform (via
-        # `proc_macro_deps`), but the copy in `deps` is still analyzed in the
-        # target configuration. Targets without dynamic linking (e.g. UEFI)
-        # have no dylib extension, so use a placeholder there.
-        if not extension and crate_type == "proc-macro":
-            extension = ".so"
     elif crate_type == "staticlib":
         extension = toolchain.staticlib_ext
     elif crate_type in ("lib", "rlib"):
@@ -896,7 +889,10 @@ def determine_lib_name(name, crate_type, toolchain, lib_hash = None):
         fail("crate_type of 'bin' was detected in a rust_library. Please compile " +
              "this crate as a rust_binary instead.")
 
-    if not extension:
+    # The target copy of a proc macro is analyzed even though consumers load
+    # the exec copy. Keep its extension empty on targets without dylibs so
+    # rust-analyzer cannot mistake it for a loadable macro.
+    if not extension and crate_type != "proc-macro":
         fail(("Unknown crate_type: `{}`. If this is a cargo-supported crate type, " +
               "please file an issue!").format(crate_type))
 
