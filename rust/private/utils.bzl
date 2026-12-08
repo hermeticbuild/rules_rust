@@ -889,7 +889,10 @@ def determine_lib_name(name, crate_type, toolchain, lib_hash = None):
         fail("crate_type of 'bin' was detected in a rust_library. Please compile " +
              "this crate as a rust_binary instead.")
 
-    if not extension:
+    # The target copy of a proc macro is analyzed even though consumers load
+    # the exec copy. Keep its extension empty on targets without dylibs so
+    # rust-analyzer cannot mistake it for a loadable macro.
+    if not extension and crate_type != "proc-macro":
         fail(("Unknown crate_type: `{}`. If this is a cargo-supported crate type, " +
               "please file an issue!").format(crate_type))
 
