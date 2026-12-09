@@ -16,6 +16,7 @@ fi
 "${bazel_command[@]}" aquery \
     --compilation_mode=fastbuild \
     --experimental_output_paths=strip \
+    --//rust/settings:cc_common_supports_path_mapping \
     --include_commandline \
     --include_param_files \
     --output=jsonproto \

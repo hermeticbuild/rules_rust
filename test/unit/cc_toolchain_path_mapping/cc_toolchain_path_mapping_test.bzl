@@ -140,6 +140,30 @@ _cc_toolchain_path_mapping_test = analysistest.make(
     },
 )
 
+def _path_mapping_opt_in_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    action = [action for action in target[_RustcActionsInfo].actions if action.mnemonic == "Rustc"][0]
+    output = [file for file in action.outputs.to_list() if file.basename in ["binary", "binary.exe"]][0]
+
+    # Bazel maps the output path only when the action advertises supports-path-mapping.
+    assert_argv_contains(env, action, "--emit=link=" + _expected_path(output, ctx.attr.mapped))
+    return analysistest.end(env)
+
+def _path_mapping_opt_in_test(supported):
+    return analysistest.make(
+        _path_mapping_opt_in_test_impl,
+        attrs = {"mapped": attr.bool(default = supported)},
+        config_settings = {
+            "//command_line_option:experimental_output_paths": "strip",
+            str(Label("//rust/settings:toolchain_linker_preference")): "cc",
+            str(Label("//rust/settings:cc_common_supports_path_mapping")): supported,
+        },
+    )
+
+_path_mapping_supported_test = _path_mapping_opt_in_test(True)
+_path_mapping_unsupported_test = _path_mapping_opt_in_test(False)
+
 def _direct_msvc_linker_args_test_impl(ctx):
     env = analysistest.begin(ctx)
     cc_toolchain = analysistest.target_under_test(env)[platform_common.ToolchainInfo].cc
@@ -233,11 +257,24 @@ def cc_toolchain_path_mapping_test_suite(name):
         # }),
         target_under_test = ":subject",
     )
+    _path_mapping_supported_test(
+        name = "path_mapping_supported_test",
+        target_under_test = ":subject",
+    )
+    _path_mapping_unsupported_test(
+        name = "path_mapping_unsupported_test",
+        target_under_test = ":subject",
+    )
     _direct_msvc_linker_args_test(
         name = "direct_msvc_linker_args_test",
         target_under_test = "cc_toolchain_impl",
     )
     native.test_suite(
         name = name,
-        tests = [":cc_toolchain_path_mapping_test", "direct_msvc_linker_args_test"],
+        tests = [
+            ":cc_toolchain_path_mapping_test",
+            ":path_mapping_supported_test",
+            ":path_mapping_unsupported_test",
+            "direct_msvc_linker_args_test",
+        ],
     )

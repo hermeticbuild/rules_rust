@@ -563,6 +563,21 @@ def codegen_units():
         build_setting_default = -1,
     )
 
+def cc_common_supports_path_mapping():
+    """A flag to declare that Bazel path maps what `cc_common` expands for the C++ toolchain.
+
+    Rust actions expand the C++ linker, its arguments and its environment through `cc_common`. \
+    Under `--experimental_output_paths=strip`, a generated linker, linker script or sysroot in \
+    them is only rewritten by a Bazel that includes https://github.com/bazelbuild/bazel/pull/30789. \
+    Rust actions advertise `supports-path-mapping` only when this flag is set. The flag can go away
+    once every supported Bazel includes that change.
+    """
+    bool_flag(
+        name = "cc_common_supports_path_mapping",
+        build_setting_default = False,
+        scope = "universal",
+    )
+
 # buildifier: disable=unnamed-macro
 def collect_cfgs():
     """Enable collection of cfg flags with results stored in CrateInfo.cfgs.

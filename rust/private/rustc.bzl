@@ -1890,7 +1890,9 @@ def construct_arguments(
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
         extra_rustc_flags = rust_flags_args,
-        supports_path_mapping = not target_has_location_expansion,
+        # Only advertise path mapping when `cc_common_supports_path_mapping` declares that
+        # this Bazel maps `cc_common` linker paths (bazelbuild/bazel#30789).
+        supports_path_mapping = toolchain._cc_common_supports_path_mapping and not target_has_location_expansion,
         all = all_args,
     )
 
@@ -2526,7 +2528,7 @@ def rustc_compile(
             progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
         if args_metadata:
             ctx.actions.run(
@@ -2538,7 +2540,7 @@ def rustc_compile(
                 mnemonic = metadata_mnemonic,
                 progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
-                # execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
+                execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
             )
     else:
         # Run without process_wrapper
@@ -2554,7 +2556,7 @@ def rustc_compile(
             progress_message = progress_message or "Compiling Rust (without process_wrapper) {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     cco_args = {}

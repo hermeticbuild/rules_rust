@@ -110,7 +110,7 @@ def _rust_doc_test_impl(ctx):
         env = action.env,
         outputs = [stdout_file, stderr_file, exit_code_file],
         toolchain = Label("//rust:toolchain_type"),
-        # execution_requirements = {"supports-path-mapping": ""} if action.supports_path_mapping else None,
+        execution_requirements = {"supports-path-mapping": ""} if action.supports_path_mapping else None,
     )
 
     ctx.actions.symlink(

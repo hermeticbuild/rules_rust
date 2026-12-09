@@ -684,6 +684,7 @@ def _rust_toolchain_impl(ctx):
         _no_std = no_std,
         _bootstrapping = ctx.attr.bootstrapping,
         _codegen_units = ctx.attr._codegen_units[BuildSettingInfo].value,
+        _cc_common_supports_path_mapping = ctx.attr._cc_common_supports_path_mapping[BuildSettingInfo].value,
         _experimental_use_allocator_libraries_with_mangled_symbols = ctx.attr.experimental_use_allocator_libraries_with_mangled_symbols,
         _experimental_use_allocator_libraries_with_mangled_symbols_setting = ctx.attr._experimental_use_allocator_libraries_with_mangled_symbols_setting[BuildSettingInfo].value,
     )
@@ -957,6 +958,9 @@ rust_toolchain = rule(
         "version": attr.string(
             doc = "The version of the Rust compiler (e.g. `1.94.1`).",
             default = "",
+        ),
+        "_cc_common_supports_path_mapping": attr.label(
+            default = Label("//rust/settings:cc_common_supports_path_mapping"),
         ),
         "_codegen_units": attr.label(
             default = Label("//rust/settings:codegen_units"),

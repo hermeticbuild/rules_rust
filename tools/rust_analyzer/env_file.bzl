@@ -1,6 +1,7 @@
 """A `rustc_env_files`-format rule whose VALUE is a path-mapping-aware file path."""
 
 load("@bazel_features//:features.bzl", "bazel_features")
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 
 def _arg_map_pair(value):
     key, file = value
@@ -16,11 +17,12 @@ def _env_file_impl(ctx):
         expand_directories = False,
     )
 
-    if bazel_features.rules.write_action_has_execution_requirements:
+    # Path map the written path only when the Rust actions reading it are path mapped too.
+    if bazel_features.rules.write_action_has_execution_requirements and ctx.attr._cc_common_supports_path_mapping[BuildSettingInfo].value:
         ctx.actions.write(
             output = out,
             content = content,
-            # execution_requirements = {"supports-path-mapping": ""},
+            execution_requirements = {"supports-path-mapping": ""},
         )
     else:
         ctx.actions.write(
@@ -40,6 +42,9 @@ env_file = rule(
             doc = "Single file whose path-mapping-aware path becomes the value.",
             allow_single_file = True,
             mandatory = True,
+        ),
+        "_cc_common_supports_path_mapping": attr.label(
+            default = Label("//rust/settings:cc_common_supports_path_mapping"),
         ),
     },
     doc = """\
