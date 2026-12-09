@@ -582,7 +582,17 @@ def _rust_toolchain_impl(ctx):
         )
 
     # Windows GNU rlibs can require dlltool for raw-dylib imports.
-    support_files = depset([ctx.file.dlltool] if ctx.file.dlltool else [], transitive = [sysroot.extra_files])
+    support_files_direct = [ctx.file.dlltool] if ctx.file.dlltool else []
+
+    # rustc runs the wrapper; `linker` stays in the sysroot, which rustc puts on its PATH.
+    linker = sysroot.linker
+    support_files_transitive = [sysroot.extra_files]
+    linker_wrapper = ctx.attr._linker_wrapper[DefaultInfo]
+    if linker_wrapper.files_to_run.executable:
+        linker = linker_wrapper.files_to_run.executable
+        support_files_direct.append(linker)
+        support_files_transitive.append(linker_wrapper.default_runfiles.files)
+    support_files = depset(support_files_direct, transitive = support_files_transitive)
     compile_files = depset(transitive = [sysroot.tree_files, support_files])
     clippy_runfiles = _default_runfiles_files(ctx.attr.clippy_driver)
     cargo_clippy_runfiles = _default_runfiles_files(ctx.attr.cargo_clippy)
@@ -629,7 +639,7 @@ def _rust_toolchain_impl(ctx):
         libstd_dylib_and_global_allocator_ccinfo = make_local_ccinfo(ctx.attr.global_allocator_library[CcInfo], "std", True),
         libtest_dylib_and_global_allocator_ccinfo = make_local_ccinfo(ctx.attr.global_allocator_library[CcInfo], "test", True),
         make_libstd_and_allocator_ccinfo = make_ccinfo,
-        linker = sysroot.linker,
+        linker = linker,
         linker_preference = linker_preference,
         linker_type = ctx.attr.linker_type or None,
         coverage_supported = bool(ctx.file.llvm_cov) and ctx.attr.rust_std[rust_common.stdlib_info].has_profiler_builtins,
@@ -993,6 +1003,11 @@ rust_toolchain = rule(
         ),
         "_linker_preference": attr.label(
             default = Label("//rust/settings:toolchain_linker_preference"),
+        ),
+        "_linker_wrapper": attr.label(
+            default = Label("//rust/settings:toolchain_linker_wrapper"),
+            doc = "Label to the flag naming the linker wrapper, which rustc runs on the exec platform.",
+            cfg = "exec",
         ),
         "_no_std": attr.label(
             default = Label("//rust/settings:no_std"),
