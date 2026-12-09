@@ -2472,9 +2472,6 @@ def rustc_compile(
     if profiling_dir:
         action_outputs.append(profiling_dir)
 
-    # Get the compilation mode for the current target.
-    compilation_mode = get_compilation_mode_opts(ctx, rust_toolchain)
-
     # Rustc generates a pdb file (on Windows) or a dsym folder (on Apple platforms) so provide it in an output group
     # for crate types that benefit from having debug information in a separate file.
     pdb_file = None
@@ -2490,7 +2487,15 @@ def rustc_compile(
         dsym_folder = ctx.actions.declare_directory(crate_info.output.basename + ".dSYM", sibling = crate_info.output)
 
     if crate_info.type in ("cdylib", "bin") and not use_cc_common_link:
-        if rust_toolchain.target_abi == "msvc" and compilation_mode.strip_level == "none":
+        # rustc ignores `-Cstrip` on MSVC targets and always writes the PDB, unless the link turns it off.
+        # Linker flags forwarded from the C++ toolchain are not checked, since they are only expanded at
+        # execution time.
+        pdb_off = [
+            f
+            for f in getattr(attr, "rustc_flags", []) + collected_extra_flags
+            if f.lower().endswith(("/debug:none", "-debug:none")) and "link-arg" in f
+        ]
+        if rust_toolchain.target_abi == "msvc" and not pdb_off:
             pdb_file = ctx.actions.declare_file(crate_info.output.basename[:-len(crate_info.output.extension)] + "pdb", sibling = crate_info.output)
             action_outputs.append(pdb_file)
         elif dsym_folder:
