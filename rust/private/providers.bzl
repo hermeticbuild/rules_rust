@@ -206,6 +206,18 @@ RustAnalyzerGroupInfo = provider(
     },
 )
 
+ProcMacroExecInfo = provider(
+    doc = (
+        "Marks a target that forwards a proc macro built in the exec configuration. " +
+        "The target names that proc macro in its `actual` attribute, which aspects follow; " +
+        "the attribute holds one target, or a one-element list when it carries a Starlark transition. " +
+        "`filter_deps` takes such a target from `deps`, so a consumer needs no exec-configured copy of its other deps."
+    ),
+    fields = {
+        "target_crate": "Target: The same proc macro built in the forwarder's configuration, which `crate` of `rust_test`, `rust_doc` and `rust_doc_test` uses, or None.",
+    },
+)
+
 LintsInfo = provider(
     doc = "LintsInfo holds the 'allow', 'warn', etc. config for rustc, clippy, and rustdoc lints.",
     fields = {

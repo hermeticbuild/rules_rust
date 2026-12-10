@@ -287,7 +287,7 @@ def rustfmt_unit_test_suite(name):
 
     _lib_srcs_test(
         name = "rust_proc_macro_srcs_test",
-        target_under_test = ":proc_macro_target",
+        target_under_test = ":proc_macro_target__proc_macro",
     )
 
     _main_srcs_test(
@@ -312,7 +312,7 @@ def rustfmt_unit_test_suite(name):
 
     _generated_lib_srcs_excluded_test(
         name = "rust_proc_macro_generated_srcs_test",
-        target_under_test = ":proc_macro_with_generated",
+        target_under_test = ":proc_macro_with_generated__proc_macro",
     )
 
     _generated_main_srcs_excluded_test(
