@@ -355,10 +355,10 @@ impl BuildScriptOutput {
 
         // Build scripts may print cfgs in hash order; rustc ignores their order.
         cfgs.sort();
-        cfgs.append(&mut compile_flags);
+        compile_flags.append(&mut cfgs);
 
         CompileAndLinkFlags {
-            compile_flags: cfgs.join("\n"),
+            compile_flags: compile_flags.join("\n"),
             link_flags: Self::redact_flags(&link_flags.join("\n"), exec_root, out_dir),
             link_search_paths: Self::redact_flags(
                 &link_search_paths.join("\n"),
@@ -489,7 +489,7 @@ mod tests {
                 // -Lblah was output as a rustc-flags, so even though it probably _should_ be a link
                 // flag, we don't treat it like one.
                 compile_flags:
-                    "--cfg=feature=awesome\n-Lblah\n-Clink-arg=-weak_framework\n-Clink-arg=Metal"
+                    "-Lblah\n-Clink-arg=-weak_framework\n-Clink-arg=Metal\n--cfg=feature=awesome"
                         .to_owned(),
                 link_flags: "-lsdfsdf".to_owned(),
                 link_search_paths: "-L${pwd}/bleh".to_owned(),
@@ -595,7 +595,7 @@ non-assignment-instructions-are-ignored",
         ];
         assert_eq!(
             BuildScriptOutput::outputs_to_flags(&outputs, "/root", "").compile_flags,
-            "--cfg=feature=\"a\"\n--cfg=feature=\"b\"\n-Lblah"
+            "-Lblah\n--cfg=feature=\"a\"\n--cfg=feature=\"b\""
         );
     }
 
