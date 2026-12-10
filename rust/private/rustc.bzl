@@ -1157,6 +1157,25 @@ def _args_map_bin_dir(file):
     """
     return "/".join(file.path.split("/", 3)[:3])
 
+def windows_interface_library_name(output_basename, toolchain):
+    """Returns the import library filename rustc emits for a Windows cdylib.
+
+    Args:
+        output_basename (str): Basename of the cdylib output file (e.g. `foo.dll`).
+        toolchain (rust_toolchain): The current `rust_toolchain`.
+
+    Returns:
+        str: Import library filename (`lib<basename>.a` for GNU ABIs, `<basename>.lib` otherwise).
+    """
+    if toolchain.target_abi in ("gnu", "gnullvm"):
+        # Rustc passes `--out-implib=lib<name>.dll.a` to GNU linkers on Windows
+        # (https://github.com/rust-lang/rust/blob/1.94.0/compiler/rustc_codegen_ssa/src/back/linker.rs#L464-L474).
+        return "lib" + output_basename + ".a"
+
+    # Rustc generates the import library with a `.dll.lib` extension rather than the usual `.lib` one that msvc
+    # expects (see https://github.com/rust-lang/rust/pull/29520 for more context).
+    return output_basename + ".lib"
+
 def construct_arguments(
         *,
         ctx,
@@ -2458,9 +2477,10 @@ def rustc_compile(
     # interface library that rustc generates in the output files.
     interface_library = None
     if rust_toolchain.target_os == "windows" and crate_info.type == "cdylib":
-        # Rustc generates the import library with a `.dll.lib` extension rather than the usual `.lib` one that msvc
-        # expects (see https://github.com/rust-lang/rust/pull/29520 for more context).
-        interface_library = ctx.actions.declare_file(crate_info.output.basename + ".lib", sibling = crate_info.output)
+        interface_library = ctx.actions.declare_file(
+            windows_interface_library_name(crate_info.output.basename, rust_toolchain),
+            sibling = crate_info.output,
+        )
         outputs.append(interface_library)
 
     # The action might generate extra output that we don't want to include in the `DefaultInfo` files.
