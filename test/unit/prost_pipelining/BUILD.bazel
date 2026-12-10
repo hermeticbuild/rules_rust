@@ -1,0 +1,5 @@
+load(":prost_pipelining_test.bzl", "prost_pipelining_test_suite")
+
+prost_pipelining_test_suite(
+    name = "prost_pipelining_test_suite",
+)
