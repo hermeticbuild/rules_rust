@@ -16,8 +16,10 @@
 
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//rust/private:clippy.bzl", "ClippyFlagsInfo", "clippy_config_directory")
+load("//rust/private:clippy_toolchain.bzl", "find_clippy")
 load("//rust/private:common.bzl", "rust_common")
-load("//rust/private:providers.bzl", "CrateInfo")
+load("//rust/private:providers.bzl", "CrateInfo", "LintsInfo")
 load("//rust/private:rustdoc.bzl", "rustdoc_compile_action")
 load("//rust/private:rustdoc_toolchain.bzl", "find_rustdoc")
 load("//rust/private:utils.bzl", "dedent", "filter_deps", "find_toolchain", "transform_deps")
@@ -82,6 +84,16 @@ def _rust_doc_test_impl(ctx):
     rustdoc_flags.add("--test")
     rustdoc_flags.add_all(ctx.attr.rustdoc_flags)
 
+    clippy = None
+    if ctx.attr.clippy:
+        if toolchain.channel != "nightly":
+            fail("{}: Clippy for doctests requires a nightly Rust toolchain".format(ctx.label))
+        clippy = find_clippy(ctx, toolchain)
+        if not clippy:
+            fail("{}: no Clippy driver is available for the current toolchain".format(ctx.label))
+        rustdoc_flags.add_all(["-Zunstable-options", "--test-builder"])
+        rustdoc_flags.add(clippy.clippy_driver)
+
     action = rustdoc_compile_action(
         ctx = ctx,
         rust_toolchain = toolchain,
@@ -90,6 +102,25 @@ def _rust_doc_test_impl(ctx):
         rustdoc_flags = rustdoc_flags,
         is_test = True,
     )
+
+    inputs = action.inputs
+    if clippy:
+        lints = ctx.attr.crate[LintsInfo] if LintsInfo in ctx.attr.crate else None
+        flags = lints.rustc_lint_flags + lints.clippy_lint_flags if lints else []
+        files = lints.rustc_lint_files + lints.clippy_lint_files if lints else []
+        overrides = ctx.attr._clippy_flags[ClippyFlagsInfo].clippy_flags + ctx.attr._clippy_flag[ClippyFlagsInfo].clippy_flags
+        if not (flags or files or overrides):
+            flags = ["-Dwarnings"]
+        rustdoc_flags.add_all(clippy.extra_clippy_flags + flags, format_each = "--doctest-build-arg=%s")
+        if overrides:
+            override_file = ctx.actions.declare_file(ctx.label.name + ".clippy-overrides")
+            ctx.actions.write(override_file, "\n".join(overrides) + "\n")
+            files = files + [override_file]
+        action.process_wrapper_flags.add_all(files, before_each = "--doctest-build-args-file")
+
+        config = ctx.file._clippy_config
+        action.env["CLIPPY_CONF_DIR"] = "${{pwd}}/{}".format(clippy_config_directory(config))
+        inputs = depset([config] + files, transitive = [inputs, clippy.all_files])
 
     action.process_wrapper_flags.add("--stdout-file", stdout_file)
     action.process_wrapper_flags.add("--stderr-file", stderr_file)
@@ -104,7 +135,7 @@ def _rust_doc_test_impl(ctx):
         mnemonic = "RustdocTest",
         progress_message = "Running Rustdoc test for %{label}",
         executable = action.executable,
-        inputs = action.inputs,
+        inputs = inputs,
         tools = action.tools,
         arguments = action.arguments,
         env = action.env,
@@ -131,6 +162,9 @@ def _rust_doc_test_impl(ctx):
 rust_doc_test = rule(
     implementation = _rust_doc_test_impl,
     attrs = {
+        "clippy": attr.bool(
+            doc = "Compile doctests with Clippy and the crate's lint configuration. Requires a nightly Rust toolchain.",
+        ),
         "crate": attr.label(
             doc = (
                 "The label of the target to generate code documentation for. " +
@@ -171,6 +205,16 @@ rust_doc_test = rule(
                 file of arguments to rustc: `@$(location //package:target)`.
             """),
         ),
+        "_clippy_config": attr.label(
+            allow_single_file = True,
+            default = Label("//rust/settings:clippy.toml"),
+        ),
+        "_clippy_flag": attr.label(
+            default = Label("//rust/settings:clippy_flag"),
+        ),
+        "_clippy_flags": attr.label(
+            default = Label("//rust/settings:clippy_flags"),
+        ),
         "_test_runner": attr.label(
             doc = "A binary used for replaying rustdoc test build action results.",
             cfg = config.exec("test"),
@@ -183,6 +227,7 @@ rust_doc_test = rule(
     toolchains = [
         str(Label("//rust:toolchain_type")),
         config_common.toolchain_type(rust_common.rustdoc_toolchain_type, mandatory = False),
+        config_common.toolchain_type(rust_common.clippy_toolchain_type, mandatory = False),
     ] + use_cc_toolchain(mandatory = False),
     doc = dedent("""\
         Runs Rust documentation tests.

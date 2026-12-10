@@ -67,6 +67,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut out_dir_raw = None;
     let mut arg_file_raw = None;
     let mut bin_arg_file_raw = None;
+    let mut doctest_arg_files = None;
     let mut cargo_bin_name = None;
     let mut check_output_for_working_dir_raw = None;
     let mut touch_file = None;
@@ -105,6 +106,11 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         "--arg-file",
         "File(s) containing command line arguments to pass to the child process.",
         &mut arg_file_raw,
+    );
+    flags.define_repeated_flag(
+        "--doctest-build-args-file",
+        "Files containing arguments to forward to rustdoc's doctest compiler.",
+        &mut doctest_arg_files,
     );
     flags.define_repeated_flag(
         "--bin-arg-file",
@@ -333,6 +339,13 @@ pub(crate) fn options() -> Result<Options, OptionError> {
 
     // Append all the arguments fetched from files to those provided via command line.
     child_args.append(&mut file_arguments);
+    // Rustdoc puts builder arguments in a response file. Expand the lint files
+    // here because the compiler does not expand nested response files.
+    child_args.extend(
+        args_from_file(doctest_arg_files.unwrap_or_default())?
+            .into_iter()
+            .map(|arg| format!("--doctest-build-arg={arg}")),
+    );
     let child_args = prepare_args(
         child_args,
         &subst_mappings,
