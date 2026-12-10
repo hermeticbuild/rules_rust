@@ -21,6 +21,7 @@ load("//rust/private:rustc.bzl", "collect_deps", "collect_inputs", "construct_ar
 load("//rust/private:rustdoc_toolchain.bzl", "find_rustdoc")
 load(
     "//rust/private:utils.bzl",
+    "crate_attr",
     "dedent",
     "find_cc_toolchain",
     "find_toolchain",
@@ -225,7 +226,7 @@ def _rust_doc_impl(ctx):
             ctx.label,
         ))
 
-    crate = ctx.attr.crate
+    crate = crate_attr(ctx)
     crate_info = crate[rust_common.crate_info]
     lints_info = crate[LintsInfo] if LintsInfo in crate else None
 

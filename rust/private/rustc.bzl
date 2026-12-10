@@ -41,6 +41,7 @@ load(
     "AllocatorLibrariesInfo",
     "AlwaysEnableMetadataOutputGroupsInfo",
     "LintsInfo",
+    "ProcMacroExecInfo",
     "RustcOutputDiagnosticsInfo",
     "UnstableRustFeaturesInfo",
     _BuildInfo = "BuildInfo",
@@ -2695,6 +2696,8 @@ def rustc_compile(
     )
     transitive_runfiles = []
     crate_attr = getattr(attr, "crate", None)
+    if crate_attr and ProcMacroExecInfo in crate_attr:
+        crate_attr = crate_attr[ProcMacroExecInfo].target_crate
     for runfiles_attr in (
         getattr(attr, "srcs", []),
         getattr(attr, "deps", []),

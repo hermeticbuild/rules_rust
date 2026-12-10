@@ -2,6 +2,7 @@
 
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("//rust/private:common.bzl", "rust_common")
+load("//rust/private:providers.bzl", "ProcMacroExecInfo")
 load(
     "//rust/private:rust.bzl",
     "RUSTC_ATTRS",
@@ -128,6 +129,22 @@ def _get_unpretty_ready_crate_info(target, aspect_ctx):
     return None
 
 def _rust_unpretty_aspect_impl(target, ctx):
+    if ProcMacroExecInfo in target:
+        # A forwarder has no `srcs` of its own. Expand the crate in `target_actual` rather
+        # than `actual`: settings such as the nightly channel that `rust_unpretty`
+        # transitions into apply to the target configuration, not the exec one.
+        actual = ctx.rule.attr.target_actual
+        if type(actual) == "list":
+            actual = actual[0]
+        if OutputGroupInfo not in actual:
+            return []
+        groups = actual[OutputGroupInfo]
+        names = ["rust_unpretty"] + [
+            "rust_unpretty_{}".format(mode.replace("-", "_").replace(",", "_"))
+            for mode in ctx.attr._unpretty_modes[RustUnprettyInfo].modes.to_list()
+        ]
+        return [OutputGroupInfo(**{name: getattr(groups, name) for name in names if hasattr(groups, name)})]
+
     crate_info = _get_unpretty_ready_crate_info(target, ctx)
     if not crate_info:
         return []
@@ -237,6 +254,7 @@ def _rust_unpretty_aspect_impl(target, ctx):
 #               //...
 rust_unpretty_aspect = aspect(
     implementation = _rust_unpretty_aspect_impl,
+    attr_aspects = ["target_actual"],
     fragments = ["cpp"],
     attrs = {
         "_unpretty_modes": attr.label(

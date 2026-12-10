@@ -9,5 +9,5 @@ rust_proc_macro(
 
 exec_triple_selects_dylib_test(
     name = "exec_triple_selects_dylib",
-    target_under_test = ":test_proc_macro",
+    target_under_test = ":test_proc_macro__proc_macro",
 )
