@@ -700,6 +700,8 @@ def apple_deployment_target_env(args):
         parts = triple.split("-")
         if len(parts) >= 3 and parts[1] == "apple":
             os, version = _split_os_version(parts[2])
+            if os not in _APPLE_DEPLOYMENT_TARGET_ENV:
+                os, version = None, None
     if not version and version_min:
         # `-mios-simulator-version-min=` names the OS before the environment.
         os, version = version_min[0].split("-")[0], version_min[1]
