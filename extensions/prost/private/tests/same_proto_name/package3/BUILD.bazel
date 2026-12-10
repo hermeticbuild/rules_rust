@@ -11,7 +11,7 @@ proto_library(
     data = [
         ":models_transform",
     ],
-    strip_import_prefix = "/private/tests/same_proto_name",
+    strip_import_prefix = "/extensions/prost/private/tests/same_proto_name",
 )
 
 rust_prost_transform(
