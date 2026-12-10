@@ -13,6 +13,7 @@ load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
 # buildifier: disable=bzl-visibility
 load(
     "//rust/private:rustc.bzl",
+    "ExtraExecRustcFlagsInfo",
     "ExtraRustcFlagsInfo",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
@@ -27,6 +28,7 @@ load(
     "expand_dict_value_locations",
     "find_cc_toolchain",
     "find_toolchain",
+    "is_exec_configuration",
     _name_to_crate_name = "name_to_crate_name",
 )
 
@@ -489,6 +491,20 @@ def _debuginfo_level(level, flags):
             level = "2"
     return level
 
+def _debuginfo_flags(ctx, toolchain):
+    """Returns the extra rustc flags that rustc gets for crates in this configuration."""
+    if is_exec_configuration(ctx):
+        return (
+            toolchain.extra_exec_rustc_flags +
+            ctx.attr._debug_extra_exec_rustc_flags[ExtraExecRustcFlagsInfo].extra_exec_rustc_flags +
+            ctx.attr._debug_extra_exec_rustc_flag[ExtraExecRustcFlagsInfo].extra_exec_rustc_flags
+        )
+    return (
+        toolchain.extra_rustc_flags +
+        ctx.attr._debug_extra_rustc_flags[ExtraRustcFlagsInfo].extra_rustc_flags +
+        ctx.attr._debug_extra_rustc_flag[ExtraRustcFlagsInfo].extra_rustc_flags
+    )
+
 def _cargo_build_script_impl(ctx):
     """The implementation for the `cargo_build_script` rule.
 
@@ -583,16 +599,10 @@ def _cargo_build_script_impl(ctx):
         # OUT_DIR is set by the runner itself, rather than on the action.
     })
 
-    debuginfo_flags = (
-        toolchain.extra_rustc_flags +
-        ctx.attr._debug_extra_rustc_flags[ExtraRustcFlagsInfo].extra_rustc_flags +
-        ctx.attr._debug_extra_rustc_flag[ExtraRustcFlagsInfo].extra_rustc_flags
-    )
-
     # This isn't exactly right, but Bazel doesn't have exact views of "debug" and "release", so...
     env.update({
         # Like Cargo, derive DEBUG from the debuginfo level so cc-rs and rustc agree.
-        "DEBUG": "false" if _debuginfo_level(compilation_mode_opts.debug_info, debuginfo_flags) in ("0", "none") else "true",
+        "DEBUG": "false" if _debuginfo_level(compilation_mode_opts.debug_info, _debuginfo_flags(ctx, toolchain)) in ("0", "none") else "true",
         "PROFILE": {"dbg": "debug", "fastbuild": "debug", "opt": "release"}.get(ctx.var["COMPILATION_MODE"], "unknown"),
     })
 
@@ -1038,6 +1048,14 @@ cargo_build_script = rule(
         ),
         "_cargo_manifest_dir_filename_suffixes_to_retain": attr.label(
             default = Label("//cargo/settings:cargo_manifest_dir_filename_suffixes_to_retain"),
+        ),
+        "_debug_extra_exec_rustc_flag": attr.label(
+            doc = "The `extra_exec_rustc_flag` setting, read to derive `DEBUG`.",
+            default = Label("//rust/settings:extra_exec_rustc_flag"),
+        ),
+        "_debug_extra_exec_rustc_flags": attr.label(
+            doc = "The `extra_exec_rustc_flags` setting, read to derive `DEBUG`.",
+            default = Label("//rust/settings:extra_exec_rustc_flags"),
         ),
         "_debug_extra_rustc_flag": attr.label(
             doc = "The `extra_rustc_flag` setting, read to derive `DEBUG`.",
