@@ -2367,7 +2367,11 @@ def rustc_compile(
 
     args_metadata = None
     if build_metadata:
-        metadata_emit = ["link"]
+        # The emitted output types reach the crate SVH, so the metadata action
+        # requests the same ones as the full action, or dependents compiled
+        # against the hollow rlib reject the full rlib (E0460). It always
+        # needs "link" for the hollow rlib; -Zno-codegen writes no object.
+        metadata_emit = ["link"] + [kind for kind in emit if kind != "link"]
         args_metadata, _ = construct_arguments(
             ctx = ctx,
             attr = attr,
