@@ -21,6 +21,7 @@ load(
 # buildifier: disable=bzl-visibility
 load(
     "//rust/private:utils.bzl",
+    "UNSUPPORTED_FEATURES",
     "dedent",
     "deduplicate",
     "expand_dict_value_locations",
@@ -110,6 +111,12 @@ def get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration):
         variables = c_compile_variables,
     )
     return cc_c_args, cc_cxx_args, cc_env
+
+def _pwd_tool(path):
+    """Makes an execroot-relative tool path absolute at run time; the runner expands ${pwd}."""
+    if _should_prefix_pwd(path):
+        return "${pwd}/" + path
+    return path
 
 # These get replaced with the non-hermetic values magically, and result in
 # absolute paths, so they shouldn't have PWD prefixed.
@@ -472,6 +479,44 @@ def _create_runfiles_dir(
 def _get_dirname(file):
     return file.dirname
 
+def _exec_cc_env(ctx, exec_cc_toolchain, use_prefix_map):
+    """Returns the `HOST_*` cc-rs environment for the exec platform's cc toolchain."""
+    feature_configuration = cc_common.configure_features(
+        ctx = ctx,
+        cc_toolchain = exec_cc_toolchain,
+        requested_features = ctx.features,
+        unsupported_features = UNSUPPORTED_FEATURES + ctx.disabled_features,
+    )
+    c_args, cxx_args, _ = get_cc_compile_args_and_env(ctx, exec_cc_toolchain, feature_configuration)
+    if use_prefix_map:
+        prefix_map_args = ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
+        c_args = c_args + prefix_map_args
+        cxx_args = cxx_args + prefix_map_args
+    env = {
+        "HOST_CFLAGS": " ".join(_pwd_flags(c_args)),
+        "HOST_CXXFLAGS": " ".join(_pwd_flags(cxx_args)),
+    }
+    tools = {
+        "AR": cc_common.get_tool_for_action(
+            feature_configuration = feature_configuration,
+            action_name = ACTION_NAMES.cpp_link_static_library,
+        ) or exec_cc_toolchain.ar_executable,
+        "CC": cc_common.get_tool_for_action(
+            feature_configuration = feature_configuration,
+            action_name = ACTION_NAMES.c_compile,
+        ),
+        "CXX": cc_common.get_tool_for_action(
+            feature_configuration = feature_configuration,
+            action_name = ACTION_NAMES.cpp_compile,
+        ),
+    }
+    if paths.basename(tools["AR"]).find("libtool") != -1:
+        tools["AR"] = ctx.file._llvm_ar.path
+    for name, tool in tools.items():
+        if tool:
+            env["HOST_" + name] = _pwd_tool(tool)
+    return env
+
 def _cargo_build_script_impl(ctx):
     """The implementation for the `cargo_build_script` rule.
 
@@ -656,6 +701,16 @@ def _cargo_build_script_impl(ctx):
         # It may be tempting to forward ARFLAGS, but cc-rs is opinionated enough
         # that doing so is more likely to hurt than help. If you need to change
         # ARFLAGS, make changes to cc-rs.
+
+        for name in ["CC", "CXX", "AR"]:
+            if env.get(name):
+                env["TARGET_" + name] = _pwd_tool(env[name])
+
+        exec_cc = ctx.attr._exec_cc_toolchain
+        if env["HOST"] != env["TARGET"] and cc_common.CcToolchainInfo in exec_cc:
+            env.update(_exec_cc_env(ctx, exec_cc[cc_common.CcToolchainInfo], toolchain.exec_triple.abi != "msvc"))
+            toolchain_tools.append(exec_cc[cc_common.CcToolchainInfo].all_files)
+            toolchain_tools.append(ctx.attr._llvm_ar[DefaultInfo].files)
 
     if vfs_overlays:
         env["RULES_RUST_JSON_VFS_OVERLAYS"] = json.encode({
@@ -1025,6 +1080,10 @@ cargo_build_script = rule(
         ),
         "_emit_build_script_warnings": attr.label(
             default = Label("//cargo/settings:emit_build_script_warnings"),
+        ),
+        "_exec_cc_toolchain": attr.label(
+            default = Label("@rules_cc//cc:optional_current_cc_toolchain"),
+            cfg = "exec",
         ),
         "_experimental_symlink_execroot": attr.label(
             default = Label("//cargo/settings:experimental_symlink_execroot"),
