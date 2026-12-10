@@ -7,14 +7,14 @@ package(default_visibility = ["//extensions/prost/private/tests:__subpackages__"
 rust_prost_transform(
     name = "transform_1",
     prost_opts = [
-        "type_attribute=.=#[derive(Hash)]",
+        "type_attribute=.=#[derive(PartialOrd)]",
     ],
 )
 
 rust_prost_transform(
     name = "transform_2",
     prost_opts = [
-        "type_attribute=.=#[derive(Eq)]",
+        "type_attribute=.=#[derive(Ord)]",
     ],
 )
 
@@ -27,7 +27,7 @@ proto_library(
         ":transform_1",
         ":transform_2",
     ],
-    strip_import_prefix = "/private/tests/transform",
+    strip_import_prefix = "/extensions/prost/private/tests/transform",
     deps = [
         "@com_google_protobuf//:any_proto",
         "@com_google_protobuf//:duration_proto",

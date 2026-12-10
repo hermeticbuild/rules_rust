@@ -42,6 +42,13 @@ use_repo(osx, "macos_sdk")
 
 bazel_dep(name = "rules_rs", version = "0.2.3")
 
+rules_rs_rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust", dev_dependency = True)
+
+override_repo(
+    rules_rs_rules_rust,
+    rules_rust = "rules_rust",
+)
+
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
     name = "rules_rust_vscode",
