@@ -24,6 +24,7 @@ load(
     "can_build_metadata",
     "can_use_metadata_for_pipelining",
     "generate_output_diagnostics",
+    "metadata_output_path",
 )
 load("//extensions/prost:providers.bzl", "ProstProtoInfo")
 load(":prost_transform.bzl", "ProstTransformInfo")
@@ -177,26 +178,13 @@ def _compile_rust(
         extension = ".rlib",
     )
 
-    rmeta_name = "{prefix}{name}-{lib_hash}{extension}".format(
-        prefix = "lib",
-        name = crate_name,
-        lib_hash = output_hash,
-        extension = "_meta.rlib",
-    )
-
     lib = ctx.actions.declare_file(lib_name)
     rmeta = None
     rustc_rmeta_output = None
     metadata_supports_pipelining = False
 
     if can_build_metadata(toolchain, ctx, "rlib"):
-        rmeta_name = "{prefix}{name}-{lib_hash}{extension}".format(
-            prefix = "lib",
-            name = crate_name,
-            lib_hash = output_hash,
-            extension = "_meta.rlib",
-        )
-        rmeta = ctx.actions.declare_file(rmeta_name)
+        rmeta = ctx.actions.declare_file(metadata_output_path(toolchain, lib_name), sibling = lib)
         rustc_rmeta_output = generate_output_diagnostics(ctx, toolchain, rmeta)
         metadata_supports_pipelining = can_use_metadata_for_pipelining(toolchain, "rlib")
 
