@@ -100,8 +100,16 @@ load(
     _rustc_output_diagnostics = "rustc_output_diagnostics",
 )
 
+def _set_normalize_sources_default(rule, kwargs):
+    if rule == _rust_library and kwargs.get("normalize_sources") == None and not native.repo_name():
+        kwargs["normalize_sources"] = select({
+            Label("//rust/settings:normalize_sources_enabled"): True,
+            "//conditions:default": False,
+        })
+
 def _rule_wrapper(rule):
     def _wrapped(name, deps = [], proc_macro_deps = [], **kwargs):
+        _set_normalize_sources_default(rule, kwargs)
         rule(
             name = name,
             deps = deps + proc_macro_deps,
@@ -114,6 +122,7 @@ def _rule_wrapper(rule):
 
 def _symbolic_rule_wrapper(rule, macro_fn):
     def _wrapped(name, visibility, deps, proc_macro_deps, **kwargs):
+        _set_normalize_sources_default(rule, kwargs)
         rule(
             name = name,
             visibility = visibility,
