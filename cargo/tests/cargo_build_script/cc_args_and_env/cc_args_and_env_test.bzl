@@ -974,6 +974,8 @@ def apple_deployment_target_test(name):
         ("target_before_version_min", macos_target + ["-mmacosx-version-min=13.0"], {"MACOSX_DEPLOYMENT_TARGET": "26.0"}, [], cc_args_and_env_analysis_test, {}),
         # A `-target` triple without a version falls back to `-m<os>-version-min=`.
         ("unversioned_target", ["-target", "aarch64-apple-darwin", "-mmacosx-version-min=14.0"], {"MACOSX_DEPLOYMENT_TARGET": "14.0"}, [], cc_args_and_env_analysis_test, {}),
+        # A `darwin` triple carries the kernel version, not a deployment target.
+        ("darwin_target", ["-target", "x86_64-apple-darwin23.0", "-mmacosx-version-min=14.0"], {"MACOSX_DEPLOYMENT_TARGET": "14.0"}, [], cc_args_and_env_analysis_test, {}),
         ("non_apple_target", ["-target", "x86_64-unknown-linux-gnu"], {}, _APPLE_DEPLOYMENT_TARGET_VARS, cc_args_and_env_analysis_test, {}),
         # A deployment target from `--action_env` is not overridden.
         ("action_env_wins", macos_target, {"MACOSX_DEPLOYMENT_TARGET": _ACTION_ENV_DEPLOYMENT_TARGET}, [], cc_args_and_env_with_action_env_analysis_test, {}),
