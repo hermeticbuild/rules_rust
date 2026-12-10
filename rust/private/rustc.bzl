@@ -2487,9 +2487,14 @@ def rustc_compile(
         dsym_folder = ctx.actions.declare_directory(crate_info.output.basename + ".dSYM", sibling = crate_info.output)
 
     if crate_info.type in ("cdylib", "bin") and not use_cc_common_link:
-        # C++ toolchain and build script link args are only known at execution time and are not checked.
-        pdb_off = _disables_msvc_pdb(getattr(attr, "rustc_flags", []) + collected_extra_flags)
-        if rust_toolchain.target_abi == "msvc" and not pdb_off:
+        if rust_toolchain.target_abi == "msvc" and _rustc_writes_msvc_pdb(
+            ctx,
+            rust_toolchain,
+            crate_info.type,
+            getattr(attr, "rustc_flags", []) + collected_extra_flags,
+            cc_toolchain,
+            feature_configuration,
+        ):
             pdb_file = ctx.actions.declare_file(crate_info.output.basename[:-len(crate_info.output.extension)] + "pdb", sibling = crate_info.output)
             action_outputs.append(pdb_file)
         elif dsym_folder:
@@ -2871,6 +2876,8 @@ def rustc_compile(
         providers = providers,
     )
 
+_MSVC_DEBUG_NONE = ("/debug:none", "-debug:none")
+
 def _disables_msvc_pdb(flags):
     """Returns whether `flags` pass `/DEBUG:NONE` to the linker."""
     take_next = False
@@ -2892,9 +2899,28 @@ def _disables_msvc_pdb(flags):
         else:
             continue
         for arg in args:
-            if arg.lower() in ("/debug:none", "-debug:none"):
+            if arg.lower() in _MSVC_DEBUG_NONE:
                 return True
     return False
+
+def _rustc_strips_msvc_pdb(toolchain):
+    """Whether rustc passes `/DEBUG:NONE` unless `-Cstrip=none`, as it did before 1.79."""
+    if toolchain.version_semver:
+        return (toolchain.version_semver.major, toolchain.version_semver.minor) < (1, 79)
+    if toolchain.iso_date:
+        return toolchain.iso_date < ("2024-05-02" if toolchain.version == "beta" else "2024-04-23")
+    return False
+
+def _rustc_writes_msvc_pdb(ctx, toolchain, crate_type, rustc_flags, cc_toolchain, feature_configuration):
+    """Whether linking an MSVC `bin` or `cdylib` writes a PDB."""
+    if _rustc_strips_msvc_pdb(toolchain) and get_compilation_mode_opts(ctx, toolchain).strip_level != "none":
+        return False
+    if _disables_msvc_pdb(rustc_flags):
+        return False
+    if cc_toolchain:
+        _, _, link_args, _ = get_linker_and_args(ctx, crate_type, toolchain, cc_toolchain, feature_configuration, depset())
+        return not [a for a in link_args if a.lower() in _MSVC_DEBUG_NONE]
+    return True
 
 def rustc_compile_action(
         *,
