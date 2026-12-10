@@ -6,7 +6,8 @@ docs
 examples
 extensions/bindgen
 extensions/mdbook
-extensions/prost/private/tests
+extensions/prost/private/tests/bzlmod
+extensions/prost/private/tests/remote
 extensions/pyo3/test
 extensions/pyo3/tools
 extensions/wasm_bindgen/test
