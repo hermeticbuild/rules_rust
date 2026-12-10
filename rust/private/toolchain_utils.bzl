@@ -20,7 +20,7 @@ def _toolchain_files_impl(ctx):
                 cargo.cargo,
                 toolchain.rustc,
             ],
-            transitive_files = depset(transitive = [cargo.files, toolchain.rustc_lib]),
+            transitive_files = depset(transitive = [cargo.files, toolchain.rustc_lib, toolchain.rust_std]),
         )
     elif ctx.attr.tool == "cargo-clippy":
         clippy_toolchain = find_clippy(ctx, toolchain)
@@ -40,7 +40,7 @@ def _toolchain_files_impl(ctx):
         files = depset([toolchain.rustc])
         runfiles = ctx.runfiles(
             files = [toolchain.rustc],
-            transitive_files = toolchain.rustc_lib,
+            transitive_files = depset(transitive = [toolchain.rustc_lib, toolchain.rust_std]),
         )
     elif ctx.attr.tool == "rustdoc":
         rustdoc_toolchain = find_rustdoc(ctx, toolchain)
