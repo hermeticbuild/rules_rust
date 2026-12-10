@@ -2487,14 +2487,8 @@ def rustc_compile(
         dsym_folder = ctx.actions.declare_directory(crate_info.output.basename + ".dSYM", sibling = crate_info.output)
 
     if crate_info.type in ("cdylib", "bin") and not use_cc_common_link:
-        # rustc ignores `-Cstrip` on MSVC targets and always writes the PDB, unless the link turns it off.
-        # Linker flags forwarded from the C++ toolchain are not checked, since they are only expanded at
-        # execution time.
-        pdb_off = [
-            f
-            for f in getattr(attr, "rustc_flags", []) + collected_extra_flags
-            if f.lower().endswith(("/debug:none", "-debug:none")) and "link-arg" in f
-        ]
+        # C++ toolchain and build script link args are only known at execution time and are not checked.
+        pdb_off = _disables_msvc_pdb(getattr(attr, "rustc_flags", []) + collected_extra_flags)
         if rust_toolchain.target_abi == "msvc" and not pdb_off:
             pdb_file = ctx.actions.declare_file(crate_info.output.basename[:-len(crate_info.output.extension)] + "pdb", sibling = crate_info.output)
             action_outputs.append(pdb_file)
@@ -2876,6 +2870,31 @@ def rustc_compile(
         outputs = outputs,
         providers = providers,
     )
+
+def _disables_msvc_pdb(flags):
+    """Returns whether `flags` pass `/DEBUG:NONE` to the linker."""
+    take_next = False
+    for flag in flags:
+        if take_next:
+            take_next = False
+            value = flag
+        elif flag in ("-C", "--codegen"):
+            take_next = True
+            continue
+        elif flag.startswith(("-C", "--codegen=")):
+            value = flag.removeprefix("--codegen=").removeprefix("-C")
+        else:
+            continue
+        if value.startswith("link-arg="):
+            args = [value.removeprefix("link-arg=")]
+        elif value.startswith("link-args="):
+            args = value.removeprefix("link-args=").split(" ")
+        else:
+            continue
+        for arg in args:
+            if arg.lower() in ("/debug:none", "-debug:none"):
+                return True
+    return False
 
 def rustc_compile_action(
         *,
