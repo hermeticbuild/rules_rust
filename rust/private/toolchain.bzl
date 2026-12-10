@@ -374,6 +374,25 @@ def _expand_flags(ctx, attr_name, targets, make_variables):
         expanded_flags.append(flag)
     return expanded_flags
 
+def _linker_flavor(linker, target_arch, target_os, target_abi):
+    """Returns the `-Clinker-flavor` rustc would infer from `linker`'s file name, or None."""
+    stem = linker.basename.removesuffix(".exe") if linker else ""
+    if stem in ("rust-lld", "lld"):
+        if target_os == "windows" and target_abi == "msvc":
+            return "lld-link"
+        if target_os in ("darwin", "macos", "ios", "tvos", "watchos", "visionos"):
+            return "ld64.lld"
+        if target_arch in ("wasm32", "wasm64"):
+            return "wasm-ld"
+        return "ld.lld"
+    if stem in ("ld.lld", "ld64.lld", "lld-link", "wasm-ld"):
+        return stem
+    if stem == "ld" or stem.endswith("-ld"):
+        return "ld"
+    if stem == "link":
+        return "msvc"
+    return None
+
 def _rust_toolchain_impl(ctx):
     """The rust_toolchain implementation
 
@@ -548,9 +567,17 @@ def _rust_toolchain_impl(ctx):
         if value != "none":
             linker_preference = value
 
+    linker_wrapper = ctx.attr._linker_wrapper[DefaultInfo]
+    if linker_wrapper.files_to_run.executable:
+        if linker_preference == "cc":
+            fail("`@rules_rust//rust/settings:toolchain_linker_wrapper` wraps `rust_toolchain.linker`, but {} prefers the cc linker.".format(
+                ctx.label,
+            ))
+        linker_preference = "rust"
+
     # Validate linker_preference configuration
     if linker_preference == "rust":
-        if not ctx.attr.linker:
+        if not ctx.attr.linker and not linker_wrapper.files_to_run.executable:
             fail("When `rust_toolchain.linker_preference == \"rust\"`, a `rust_toolchain.linker` must be provided. Please update: {}".format(
                 ctx.label,
             ))
@@ -586,9 +613,10 @@ def _rust_toolchain_impl(ctx):
 
     # rustc runs the wrapper; `linker` stays in the sysroot, which rustc puts on its PATH.
     linker = sysroot.linker
+    linker_flavor = None
     support_files_transitive = [sysroot.extra_files]
-    linker_wrapper = ctx.attr._linker_wrapper[DefaultInfo]
     if linker_wrapper.files_to_run.executable:
+        linker_flavor = _linker_flavor(sysroot.linker, target_arch, target_os, target_abi)
         linker = linker_wrapper.files_to_run.executable
         support_files_direct.append(linker)
         support_files_transitive.append(linker_wrapper.default_runfiles.files)
@@ -640,6 +668,7 @@ def _rust_toolchain_impl(ctx):
         libtest_dylib_and_global_allocator_ccinfo = make_local_ccinfo(ctx.attr.global_allocator_library[CcInfo], "test", True),
         make_libstd_and_allocator_ccinfo = make_ccinfo,
         linker = linker,
+        linker_flavor = linker_flavor,
         linker_preference = linker_preference,
         linker_type = ctx.attr.linker_type or None,
         coverage_supported = bool(ctx.file.llvm_cov) and ctx.attr.rust_std[rust_common.stdlib_info].has_profiler_builtins,
