@@ -411,7 +411,7 @@ rust_analyzer_toolchain = rule(
             mandatory = True,
         ),
         "rustc_lib": attr.label(
-            doc = "The shared libraries `rust-analyzer` and the proc-macro server load at runtime.",
+            doc = "Interim: the shared libraries `rust-analyzer` and the proc-macro server load at runtime. Will be replaced by deriving them from `rust_toolchain`.",
             cfg = "exec",
             allow_files = True,
         ),
