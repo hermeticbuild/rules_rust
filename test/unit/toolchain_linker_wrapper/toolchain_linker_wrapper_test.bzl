@@ -10,7 +10,6 @@ _TOOLCHAIN_TYPE = str(Label("//rust:toolchain_type"))
 _WRAPPER_SETTINGS = {
     # The mock linker cannot execute, so coverage must not build :bin or its exec tools.
     "//command_line_option:collect_code_coverage": False,
-    str(Label("//rust/settings:toolchain_linker_preference")): "rust",
     str(Label("//rust/settings:toolchain_linker_wrapper")): str(Label(":mock_linker_file")),
 }
 
@@ -67,9 +66,27 @@ def _wrapper_used_test_impl(ctx):
         linker_args = [arg for arg in action.argv if arg.startswith("--codegen=linker=")]
         asserts.equals(env, ["--codegen=linker=" + wrappers[0].path], linker_args)
 
+        # The wrapper's name tells rustc nothing, so it gets the flavor of the wrapped `rust-lld`.
+        flavors = [arg for arg in action.argv if arg.startswith("--codegen=linker-flavor=")]
+        asserts.equals(env, 1, len(flavors), "Expected one linker flavor, got {}".format(flavors))
+        if flavors:
+            asserts.true(
+                env,
+                flavors[0].removeprefix("--codegen=linker-flavor=") in ("ld.lld", "ld64.lld", "lld-link"),
+                "Expected an lld flavor, got " + flavors[0],
+            )
+
         # rustc runs the wrapper, so it has to be built for the exec platform.
         asserts.true(env, "-exec" in wrappers[0].root.path, "Expected an exec-configured wrapper, got " + wrappers[0].path)
 
+    return analysistest.end(env)
+
+def _wrapper_unset_flavor_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    actions = [a for a in analysistest.target_actions(env) if a.mnemonic == "Rustc"]
+    asserts.equals(env, 1, len(actions))
+    flavors = [arg for arg in actions[0].argv if arg.startswith("--codegen=linker-flavor=")]
+    asserts.equals(env, [], flavors)
     return analysistest.end(env)
 
 def _wrapper_exec_test_impl(ctx):
@@ -101,6 +118,11 @@ wrapper_exec_test = analysistest.make(
 )
 
 wrapper_unset_test = analysistest.make(_wrapper_unset_test_impl)
+
+wrapper_unset_flavor_test = analysistest.make(
+    _wrapper_unset_flavor_test_impl,
+    config_settings = {"//command_line_option:collect_code_coverage": False},
+)
 
 def toolchain_linker_wrapper_test_suite(name):
     """Entry-point macro for `toolchain_linker_wrapper` tests.
@@ -149,10 +171,16 @@ def toolchain_linker_wrapper_test_suite(name):
         target_under_test = ":toolchain_linker",
     )
 
+    wrapper_unset_flavor_test(
+        name = "wrapper_unset_flavor_test",
+        target_under_test = ":bin",
+    )
+
     native.test_suite(
         name = name,
         tests = [
             ":wrapper_exec_test",
+            ":wrapper_unset_flavor_test",
             ":wrapper_unset_test",
             ":wrapper_used_test",
         ],

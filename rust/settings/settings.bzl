@@ -303,6 +303,11 @@ def toolchain_linker_wrapper():
     incoming transition, or it would depend on itself. rustc puts the sysroot's `bin` directory on
     the linker's `PATH`, so the wrapper can find `rust-lld` there.
 
+    Setting the wrapper selects the Rust linker, as if `toolchain_linker_preference` were `rust`;
+    a toolchain that prefers `cc` fails. rustc gets the `-Clinker-flavor` of `rust_toolchain.linker`,
+    so the wrapper receives the arguments that linker would, and `linker_type` keeps describing
+    that linker. A wrapper around `rust-lld` gets lld's `-flavor` arguments and can pass them on.
+
     `label_flag` takes a `scope` only from Bazel 9. Before that the flag carries into the exec
     configuration unless `--incompatible_exclude_starlark_flags_from_exec_config` is set.
     """

@@ -1641,6 +1641,8 @@ def construct_arguments(
                 map_each = _get_linker_path,
                 format_each = "--codegen=linker=%s",
             )
+            if linker_config.rust_linker and toolchain.linker_flavor:
+                rustc_flags.add(toolchain.linker_flavor, format = "--codegen=linker-flavor=%s")
 
             # Split link args into individual "--codegen=link-arg=" flags to handle nested spaces.
             # Additional context: https://github.com/rust-lang/rust/pull/36574
