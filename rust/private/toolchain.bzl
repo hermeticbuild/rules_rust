@@ -374,10 +374,17 @@ def _expand_flags(ctx, attr_name, targets, make_variables):
         expanded_flags.append(flag)
     return expanded_flags
 
+_LLD_FLAVORS = ("rust-lld", "lld", "ld.lld", "ld64.lld", "lld-link", "wasm-ld")
+
 def _linker_flavor(linker, target_arch, target_os, target_abi):
     """Returns the `-Clinker-flavor` rustc would infer from `linker`'s file name, or None."""
-    stem = linker.basename.removesuffix(".exe") if linker else ""
-    if stem in ("rust-lld", "lld"):
+    if not linker:
+        return None
+    stem = linker.basename.removesuffix(".exe")
+    name, _, version = stem.rpartition("-")
+    if name and version.isdigit():
+        stem = name
+    if stem in _LLD_FLAVORS or stem.endswith("-wasm-ld"):
         if target_os == "windows" and target_abi == "msvc":
             return "lld-link"
         if target_os in ("darwin", "macos", "ios", "tvos", "watchos", "visionos"):
@@ -385,12 +392,8 @@ def _linker_flavor(linker, target_arch, target_os, target_abi):
         if target_arch in ("wasm32", "wasm64"):
             return "wasm-ld"
         return "ld.lld"
-    if stem in ("ld.lld", "ld64.lld", "lld-link", "wasm-ld"):
-        return stem
-    if stem == "ld" or stem.endswith("-ld"):
-        return "ld"
-    if stem == "link":
-        return "msvc"
+    if stem in ("ld", "link") or stem.endswith("-ld"):
+        return "msvc" if target_abi == "msvc" else "ld"
     return None
 
 def _rust_toolchain_impl(ctx):

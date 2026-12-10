@@ -4,6 +4,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//rust:defs.bzl", "rust_binary")
+load("//rust:toolchain.bzl", "rust_stdlib_filegroup", "rust_toolchain")
 
 _TOOLCHAIN_TYPE = str(Label("//rust:toolchain_type"))
 
@@ -119,6 +120,19 @@ wrapper_exec_test = analysistest.make(
 
 wrapper_unset_test = analysistest.make(_wrapper_unset_test_impl)
 
+def _wrapper_cc_preference_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.expect_failure(env, "prefers the cc linker")
+    return analysistest.end(env)
+
+wrapper_cc_preference_test = analysistest.make(
+    _wrapper_cc_preference_test_impl,
+    expect_failure = True,
+    config_settings = _WRAPPER_SETTINGS | {
+        str(Label("//rust/settings:toolchain_linker_preference")): "cc",
+    },
+)
+
 wrapper_unset_flavor_test = analysistest.make(
     _wrapper_unset_flavor_test_impl,
     config_settings = {"//command_line_option:collect_code_coverage": False},
@@ -171,6 +185,31 @@ def toolchain_linker_wrapper_test_suite(name):
         target_under_test = ":toolchain_linker",
     )
 
+    rust_stdlib_filegroup(name = "std_libs", srcs = [])
+    for tool in ["mock_process_wrapper", "mock_rust_lld", "mock_rustc", "mock_rustdoc"]:
+        write_file(name = tool, out = tool, content = [], is_executable = True)
+
+    rust_toolchain(
+        name = "cc_preference_toolchain",
+        binary_ext = "",
+        dylib_ext = ".so",
+        exec_triple = "x86_64-unknown-linux-gnu",
+        linker = ":mock_rust_lld",
+        process_wrapper = ":mock_process_wrapper",
+        rust_doc = ":mock_rustdoc",
+        rust_std = ":std_libs",
+        rustc = ":mock_rustc",
+        staticlib_ext = ".a",
+        stdlib_linkflags = [],
+        target_triple = "x86_64-unknown-linux-gnu",
+        tags = ["manual"],
+    )
+
+    wrapper_cc_preference_test(
+        name = "wrapper_cc_preference_test",
+        target_under_test = ":cc_preference_toolchain",
+    )
+
     wrapper_unset_flavor_test(
         name = "wrapper_unset_flavor_test",
         target_under_test = ":bin",
@@ -179,6 +218,7 @@ def toolchain_linker_wrapper_test_suite(name):
     native.test_suite(
         name = name,
         tests = [
+            ":wrapper_cc_preference_test",
             ":wrapper_exec_test",
             ":wrapper_unset_flavor_test",
             ":wrapper_unset_test",
