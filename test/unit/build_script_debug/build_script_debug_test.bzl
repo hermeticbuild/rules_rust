@@ -19,21 +19,26 @@ def _build_script_env_test_impl(ctx):
     assert_env_value(env, action, "PROFILE", ctx.attr.expected_profile)
     return analysistest.end(env)
 
-def _make_build_script_env_test(compilation_mode):
+def _make_build_script_env_test(compilation_mode, extra_rustc_flag = None):
+    config_settings = {
+        "//command_line_option:compilation_mode": compilation_mode,
+    }
+    if extra_rustc_flag:
+        config_settings[str(Label("//rust/settings:extra_rustc_flag"))] = [extra_rustc_flag]
     return analysistest.make(
         _build_script_env_test_impl,
         attrs = {
             "expected_debug": attr.string(mandatory = True),
             "expected_profile": attr.string(mandatory = True),
         },
-        config_settings = {
-            "//command_line_option:compilation_mode": compilation_mode,
-        },
+        config_settings = config_settings,
     )
 
 _build_script_env_dbg_test = _make_build_script_env_test("dbg")
 _build_script_env_fastbuild_test = _make_build_script_env_test("fastbuild")
 _build_script_env_opt_test = _make_build_script_env_test("opt")
+_build_script_env_fastbuild_debuginfo_flag_test = _make_build_script_env_test("fastbuild", "-Cdebuginfo=2")
+_build_script_env_dbg_no_debuginfo_flag_test = _make_build_script_env_test("dbg", "-Cdebuginfo=0")
 
 def build_script_debug_test_suite(name):
     """Entry-point macro called from the BUILD file.
@@ -78,10 +83,26 @@ def build_script_debug_test_suite(name):
         expected_profile = "release",
     )
 
+    _build_script_env_fastbuild_debuginfo_flag_test(
+        name = "build_script_env_fastbuild_debuginfo_flag_test",
+        target_under_test = ":script",
+        expected_debug = "true",
+        expected_profile = "debug",
+    )
+
+    _build_script_env_dbg_no_debuginfo_flag_test(
+        name = "build_script_env_dbg_no_debuginfo_flag_test",
+        target_under_test = ":script",
+        expected_debug = "false",
+        expected_profile = "debug",
+    )
+
     native.test_suite(
         name = name,
         tests = [
+            ":build_script_env_dbg_no_debuginfo_flag_test",
             ":build_script_env_dbg_test",
+            ":build_script_env_fastbuild_debuginfo_flag_test",
             ":build_script_env_fastbuild_test",
             ":build_script_env_opt_test",
         ],
