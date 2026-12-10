@@ -31,6 +31,7 @@ load(
     "ClippyInfo",
     "ClippyOutputDiagnosticsInfo",
     "LintsInfo",
+    "ProcMacroExecInfo",
 )
 load(
     "//rust/private:rustc.bzl",
@@ -297,6 +298,20 @@ def _clippy_aspect_impl(target, ctx):
         if hasattr(target[OutputGroupInfo], "clippy_checks"):
             return []
 
+    if ProcMacroExecInfo in target:
+        actual = ctx.rule.attr.actual
+        if type(actual) == "list":
+            actual = actual[0]
+        output_groups = actual[OutputGroupInfo] if OutputGroupInfo in actual else None
+        return [
+            OutputGroupInfo(**{
+                name: getattr(output_groups, name)
+                for name in ["clippy_checks", "clippy_output"]
+                if output_groups and hasattr(output_groups, name)
+            }),
+            actual[ClippyInfo] if ClippyInfo in actual else ClippyInfo(output = depset([])),
+        ]
+
     crate_info = get_clippy_ready_crate_info(target, ctx)
     if not crate_info:
         return [ClippyInfo(output = depset([]))]
@@ -405,6 +420,7 @@ rust_clippy_aspect = aspect(
             default = Label("//rust/settings:per_crate_rustc_flag"),
         ),
     },
+    attr_aspects = ["actual"],
     provides = [ClippyInfo],
     required_providers = [
         [rust_common.crate_info],
@@ -526,10 +542,10 @@ def _rust_clippy_test_impl(ctx):
 
 _rust_clippy_test_aspect = aspect(
     implementation = _rust_clippy_test_aspect_impl,
-    attr_aspects = ["deps", "proc_macro_deps", "crate"],
+    attr_aspects = ["deps", "proc_macro_deps", "crate", "actual"],
     requires = [rust_clippy_aspect],
     provides = [RustClippyTestInfo],
-    doc = "Walks `deps`/`proc_macro_deps`/`crate` and rolls up the markers produced by `rust_clippy_aspect` into a transitive `RustClippyTestInfo`.",
+    doc = "Walks `deps`/`proc_macro_deps`/`crate`/`actual` and rolls up the markers produced by `rust_clippy_aspect` into a transitive `RustClippyTestInfo`.",
 )
 
 rust_clippy_test = rule(

@@ -588,7 +588,7 @@ def lto_test_suite(name):
 
     _lto_proc_macro_test(
         name = "lto_proc_macro_test",
-        target_under_test = ":proc_macro",
+        target_under_test = ":proc_macro__proc_macro",
     )
 
     _distributed_thin_lto_library_test(

@@ -26,6 +26,7 @@ load(
     "CrateInfo",
     "DepInfo",
     "DepVariantInfo",
+    "ProcMacroExecInfo",
     "RustcOutputDiagnosticsInfo",
 )
 
@@ -535,26 +536,62 @@ def is_exec_configuration(ctx):
 def filter_deps(ctx):
     """Filters the provided (combined) deps into normal deps and proc_macro deps.
 
+    A proc macro made by `rust_proc_macro` from //rust:defs.bzl carries its own exec
+    transition and `ProcMacroExecInfo`, so it is taken from `deps`. Any other proc
+    macro is taken from the exec-configured `proc_macro_deps`; listing one only in
+    `deps` is an error because it would be built for the target platform.
+
     Args:
         ctx (ctx): The current rule's context object
 
     Returns:
         deps and proc_macro_deps
     """
-    if len(ctx.attr.deps) != len(ctx.attr.proc_macro_deps) and not getattr(ctx.attr, "skip_deps_verification", False):
-        fail("All deps should be passed to both `deps` and `proc_macro_deps`; please use the macros in //rust:defs.bzl")
+    exec_labels = {dep.label: True for dep in ctx.attr.proc_macro_deps}
+    skip_verification = getattr(ctx.attr, "skip_deps_verification", False)
 
     deps = []
+    proc_macro_deps = []
+    taken = {}
     for dep in ctx.attr.deps:
         if CrateInfo not in dep or dep[CrateInfo].type != "proc-macro":
             deps.append(dep)
+        elif ProcMacroExecInfo in dep:
+            proc_macro_deps.append(dep)
+            taken[dep.label] = True
+        elif dep.label not in exec_labels and not skip_verification:
+            fail((
+                "{} lists the proc macro {} in `deps` without an exec-configured copy. " +
+                "Define it with `rust_proc_macro` from @rules_rust//rust:defs.bzl, or list it in `proc_macro_deps`."
+            ).format(ctx.label, dep.label))
 
-    proc_macro_deps = []
     for dep in ctx.attr.proc_macro_deps:
-        if CrateInfo in dep and dep[CrateInfo].type == "proc-macro":
+        if CrateInfo in dep and dep[CrateInfo].type == "proc-macro" and dep.label not in taken:
             proc_macro_deps.append(dep)
 
     return deps, proc_macro_deps
+
+def crate_attr(ctx):
+    """Returns the target in `ctx.attr.crate`, with a proc macro forwarder replaced by its target-configured crate.
+
+    A `rust_proc_macro` from //rust:defs.bzl forwards a crate built in the exec
+    configuration, so testing or documenting that build would mix exec and target
+    artifacts. Its `ProcMacroExecInfo.target_crate` is the crate in the forwarder's
+    configuration.
+
+    Args:
+        ctx (ctx): The current rule's context object
+
+    Returns:
+        Target: The `crate` target, or None when it is unset.
+    """
+    crate = ctx.attr.crate
+    if crate and ProcMacroExecInfo in crate:
+        target_crate = crate[ProcMacroExecInfo].target_crate
+        if not target_crate:
+            fail("{} sets `crate` to {}, which forwards a proc macro built for the exec platform without a target-configured crate.".format(ctx.label, crate.label))
+        return target_crate
+    return crate
 
 def transform_deps(deps):
     """Transforms a [Target] into [DepVariantInfo].

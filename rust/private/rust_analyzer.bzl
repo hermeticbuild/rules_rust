@@ -21,7 +21,7 @@ to Cargo.toml files.
 """
 
 load("//rust/platform:triple_mappings.bzl", "system_to_dylib_ext")
-load("//rust/private:providers.bzl", "CrateGroupInfo", "CrateInfo", "DepVariantInfo", "RustAnalyzerGroupInfo", "RustAnalyzerInfo", "TestCrateInfo")
+load("//rust/private:providers.bzl", "CrateGroupInfo", "CrateInfo", "DepVariantInfo", "ProcMacroExecInfo", "RustAnalyzerGroupInfo", "RustAnalyzerInfo", "TestCrateInfo")
 load("//rust/private:rustc.bzl", "BuildInfo")
 load(
     "//rust/private:utils.bzl",
@@ -96,6 +96,21 @@ def _rust_analyzer_aspect_impl(target, ctx):
 
     if RustAnalyzerInfo in target or RustAnalyzerGroupInfo in target:
         return []
+
+    if ProcMacroExecInfo in target:
+        actual = ctx.rule.attr.actual
+        if type(actual) == "list":
+            actual = actual[0]
+        info = actual[RustAnalyzerInfo]
+        return [
+            info,
+            OutputGroupInfo(
+                rust_analyzer_crate_spec = info.crate_specs,
+                rust_analyzer_proc_macro_dylib = info.proc_macro_dylibs,
+                rust_analyzer_src = info.build_info_out_dirs,
+                rust_generated_srcs = actual[OutputGroupInfo].rust_generated_srcs,
+            ),
+        ]
 
     toolchain = find_toolchain(ctx)
 
