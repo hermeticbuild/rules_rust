@@ -11,7 +11,7 @@ proto_library(
     data = [
         ":models_transform",
     ],
-    strip_import_prefix = "/private/tests/same_proto_name",
+    strip_import_prefix = "/extensions/prost/private/tests/same_proto_name",
     deps = [
         "//extensions/prost/private/tests/same_proto_name/package2:models",
         "//extensions/prost/private/tests/same_proto_name/package3:models",
