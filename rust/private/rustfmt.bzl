@@ -327,9 +327,6 @@ rustfmt_toolchain = rule(
             mandatory = True,
         ),
     },
-    toolchains = [
-        str(Label("@rules_rust//rust:toolchain_type")),
-    ],
 )
 
 def _rustfmt_toolchain_alias_impl(ctx):
