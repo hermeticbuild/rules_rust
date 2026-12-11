@@ -3207,6 +3207,7 @@ def establish_cc_info(
         return []
 
     library_to_link = None
+    bundled_library_to_link = None
 
     if crate_info.type == "staticlib":
         if cc_toolchain:
@@ -3264,6 +3265,21 @@ def establish_cc_info(
                     })
 
             library_to_link = cc_common.create_library_to_link(**library_to_link_kwargs)
+
+            if lto_object:
+                # rules_cc links lto_object instead of the rlib, but native static libraries
+                # from build scripts are bundled only into the rlib. Keep the rlib as a lazy
+                # archive so those members still resolve; lto_object already defines the Rust
+                # symbols, so its own members are not pulled. rules_cc links each static
+                # library file once, so this needs a file distinct from dot_a.
+                bundled_a = ctx.actions.declare_file(dot_a.basename[:-len(".a")] + ".bundled.a", sibling = dot_a)
+                ctx.actions.symlink(output = bundled_a, target_file = dot_a)
+                bundled_library_to_link = cc_common.create_library_to_link(
+                    actions = ctx.actions,
+                    feature_configuration = feature_configuration,
+                    cc_toolchain = cc_toolchain,
+                    **{("pic_static_library" if use_pic else "static_library"): bundled_a}
+                )
     elif crate_info.type == "cdylib":
         if cc_toolchain:
             library_to_link = cc_common.create_library_to_link(
@@ -3286,7 +3302,7 @@ def establish_cc_info(
 
     link_input = cc_common.create_linker_input(
         owner = crate_info.owner or ctx.label,
-        libraries = depset([library_to_link]) if library_to_link else depset(),
+        libraries = depset([lib for lib in (library_to_link, bundled_library_to_link) if lib]),
     )
 
     linking_context = cc_common.create_linking_context(
