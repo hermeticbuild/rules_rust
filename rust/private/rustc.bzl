@@ -1474,7 +1474,22 @@ def construct_arguments(
         rustc_flags.add(output_hash, format = "--codegen=metadata=-%s")
         rustc_flags.add(output_hash, format = "--codegen=extra-filename=-%s")
 
-    if output_dir:
+    redirect_link_to_metadata = build_metadata and crate_info.metadata != None
+    emits_by_path = emit and all([kind == "link" or type(kind) in ["tuple", "list"] for kind in emit])
+    if output_dir and emits_by_path and not crate_info.output.is_directory:
+        # Every output is passed by path below, so `--out-dir` only holds
+        # rustc's temporaries (`*.rcgu.o` and friends), which are named after
+        # the crate. Give each action a private directory so two crates with the
+        # same name in one package and configuration never write or delete each
+        # other's temporaries when actions run unsandboxed. rustc creates the
+        # directory, but only after it writes dep-info, so actions that emit
+        # `dep-info` or `metadata` without a path keep the shared directory.
+        rustc_flags.add_all(
+            [crate_info.metadata if redirect_link_to_metadata else crate_info.output],
+            map_each = _get_private_out_dir_path,
+            format_each = "--out-dir=%s",
+        )
+    elif output_dir:
         # Emit `--out-dir=<place-to-put-outputs>`. Semantics depend on whether
         # `crate_info.output` is a file (rustc: rlib/binary) or a directory
         # (rustdoc: HTML tree):
@@ -1514,13 +1529,12 @@ def construct_arguments(
             rustc_flags.add("--remap-path-prefix=${exec_root}=%s" % remap_path_prefix)
 
     emit_without_paths = []
-    redirect_link_to_metadata = build_metadata and crate_info.metadata != None
     for kind in emit:
         if kind == "link" and redirect_link_to_metadata:
             # -Zno-codegen --emit=link writes lib<name>.rlib by default, which would
             # collide with the full action's output; redirect to the hollow path.
             rustc_flags.add(crate_info.metadata, format = "--emit=link=%s")
-        elif kind == "link" and crate_info.type == "bin":
+        elif kind == "link":
             rustc_flags.add(crate_info.output, format = "--emit=link=%s")
         elif type(kind) in ["tuple", "list"] and len(kind) == 2:
             # 'kind' is a (string, File) tuple/list. Passing the File object directly to
@@ -4041,6 +4055,17 @@ def _get_out_dir_path(file):
         str: Directory path to hand to `--out-dir=`.
     """
     return file.path if file.is_directory else file.dirname
+
+def _get_private_out_dir_path(file):
+    """Return an `--out-dir=<value>` private to the action producing `file`.
+
+    Args:
+        file (File): The action's primary output File.
+
+    Returns:
+        str: `_rustc/<basename>` next to `file`.
+    """
+    return "{}/_rustc/{}".format(file.dirname, file.basename)
 
 def _get_crate_root_path(args):
     """Get the path to the crate root.
