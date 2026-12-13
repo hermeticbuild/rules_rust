@@ -518,11 +518,7 @@ def BUILD_for_rust_toolchain(
         dlltool_label = dlltool or str(Label("@llvm//tools:llvm-dlltool"))
 
     dsymutil_label = None
-    if (
-        target_triple.system in APPLE_TARGET_OSES and
-        exec_triple.system in ("linux", "macos") and
-        exec_triple.arch in ("aarch64", "x86_64")
-    ):
+    if target_triple.system in APPLE_TARGET_OSES:
         dsymutil_label = str(Label("@llvm//tools:dsymutil"))
 
     attrs = dict(

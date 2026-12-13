@@ -1574,7 +1574,7 @@ def construct_arguments(
 
     # Link!
     if ("link" in emit and crate_info.type not in ["rlib", "lib"]) or add_flags_for_binary:
-        if toolchain.dsymutil and not toolchain._bootstrapping and not build_metadata and (
+        if toolchain.dsymutil and not build_metadata and (
             ("link" in emit and crate_info.type != "staticlib") or
             (add_flags_for_binary and include_link_flags)
         ):
