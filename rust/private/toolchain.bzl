@@ -8,7 +8,7 @@ load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:cc_shared_library_hint_info.bzl", "CcSharedLibraryHintInfo")
-load("//rust/platform:triple.bzl", "triple")
+load("//rust/platform:triple.bzl", "APPLE_TARGET_OSES", "triple")
 load("//rust/private:common.bzl", "rust_common")
 load("//rust/private:lint_test.bzl", "rlocationpath")
 load("//rust/private:lto.bzl", "RustLtoInfo")
@@ -581,6 +581,14 @@ def _rust_toolchain_impl(ctx):
             link_std_dylib,
         )
 
+    dsymutil = ctx.file.dsymutil if target_os in APPLE_TARGET_OSES else None
+    dsymutil_files = depset()
+    if dsymutil:
+        basename = "dsymutil.exe" if exec_triple.system == "windows" else "dsymutil"
+        if dsymutil.basename != basename:
+            fail("rust_toolchain.dsymutil must be named %s, got %s" % (basename, dsymutil.basename))
+        dsymutil_files = depset([dsymutil], transitive = [_default_runfiles_files(ctx.attr.dsymutil)])
+
     # Windows GNU rlibs can require dlltool for raw-dylib imports.
     support_files = depset([ctx.file.dlltool] if ctx.file.dlltool else [], transitive = [sysroot.extra_files])
     compile_files = depset(transitive = [sysroot.tree_files, support_files])
@@ -615,6 +623,8 @@ def _rust_toolchain_impl(ctx):
         compile_files = compile_files,
         default_edition = ctx.attr.default_edition,
         dlltool = ctx.file.dlltool,
+        dsymutil = dsymutil,
+        dsymutil_files = dsymutil_files,
         dylib_ext = ctx.attr.dylib_ext,
         env = ctx.attr.env,
         exec_triple = exec_triple,
@@ -758,6 +768,11 @@ rust_toolchain = rule(
         ),
         "dlltool": attr.label(
             doc = "The dlltool executable rustc uses to generate Windows GNU import libraries.",
+            allow_single_file = True,
+            cfg = "exec",
+        ),
+        "dsymutil": attr.label(
+            doc = "An optional executable named `dsymutil` (`dsymutil.exe` on Windows) for packed debug info on Apple targets. If unset, rustc uses the existing PATH.",
             allow_single_file = True,
             cfg = "exec",
         ),

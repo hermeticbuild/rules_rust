@@ -3,6 +3,7 @@ use std::env;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::exit;
 
 use crate::flags::{FlagParseError, Flags, ParseOutcome};
@@ -65,6 +66,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut env_file_raw = None;
     let mut resolved_env_file_raw = None;
     let mut out_dir_raw = None;
+    let mut prepend_path_raw = None;
     let mut arg_file_raw = None;
     let mut bin_arg_file_raw = None;
     let mut cargo_bin_name = None;
@@ -100,6 +102,11 @@ pub(crate) fn options() -> Result<Options, OptionError> {
          path mapping (`--experimental_output_paths=strip`) when the \
          action advertises `supports-path-mapping`.",
         &mut out_dir_raw,
+    );
+    flags.define_flag(
+        "--prepend-path",
+        "Directory to prepend to the child process's PATH.",
+        &mut prepend_path_raw,
     );
     flags.define_repeated_flag(
         "--arg-file",
@@ -322,11 +329,30 @@ pub(crate) fn options() -> Result<Options, OptionError> {
 
     // Prepare the environment variables, unifying those read from files with the ones
     // of the current process.
-    let vars = environment_block(
+    let mut vars = environment_block(
         environment_file_block,
         &volatile_stamp_mappings,
         &subst_mappings,
     );
+
+    if let Some(dir) = prepend_path_raw {
+        let key = if cfg!(windows) && !vars.contains_key("PATH") {
+            vars.keys()
+                .find(|key| key.eq_ignore_ascii_case("PATH"))
+                .cloned()
+                .unwrap_or_else(|| "PATH".to_owned())
+        } else {
+            "PATH".to_owned()
+        };
+        let path = prepend_path(
+            &Path::new(&current_dir).join(dir),
+            vars.get(&key).map(String::as_str),
+        )?;
+        if cfg!(windows) {
+            vars.retain(|name, _| !name.eq_ignore_ascii_case("PATH"));
+        }
+        vars.insert(key, path);
+    }
 
     let require_explicit_unstable_features =
         require_explicit_unstable_features.is_some_and(|s| s == "true");
@@ -544,9 +570,32 @@ fn environment_block(
     environment_variables
 }
 
+fn prepend_path(dir: &Path, existing: Option<&str>) -> Result<String, OptionError> {
+    let existing = existing.filter(|path| !path.is_empty());
+    env::join_paths(
+        std::iter::once(dir.to_path_buf()).chain(existing.into_iter().flat_map(env::split_paths)),
+    )
+    .map(|path| path.to_string_lossy().into_owned())
+    .map_err(|e| OptionError::Generic(format!("unable to prepend directory to PATH: {e}")))
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_prepend_path() {
+        let dir = Path::new("toolchain bin");
+        let existing = env::join_paths(["user bin", "system bin"]).unwrap();
+        let path = prepend_path(dir, existing.to_str()).unwrap();
+        assert_eq!(
+            env::split_paths(&path).collect::<Vec<_>>(),
+            ["toolchain bin", "user bin", "system bin"].map(PathBuf::from),
+        );
+        assert_eq!(prepend_path(dir, None).unwrap(), "toolchain bin");
+        assert_eq!(prepend_path(dir, Some("")).unwrap(), "toolchain bin");
+    }
 
     // https://github.com/bazelbuild/rules_rust/issues/4299
     #[test]

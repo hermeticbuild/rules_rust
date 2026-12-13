@@ -177,7 +177,7 @@ def rustdoc_compile_action(
     )
 
     # Create the combined inputs including HTML customization files
-    all_inputs = depset([crate_info.output], transitive = [compile_inputs, depset(html_input_files)])
+    all_inputs = depset([crate_info.output], transitive = [compile_inputs, depset(html_input_files), args.dsymutil_files])
 
     return struct(
         executable = rust_toolchain.process_wrapper,
