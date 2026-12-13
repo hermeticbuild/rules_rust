@@ -687,6 +687,24 @@ mod test {
     }
 
     #[test]
+    fn remove_filelist_files_in_subdirectories() {
+        let dir = make_temp_dir("filelist");
+        let sub = dir.join("lib");
+        create_dir_all(&sub).unwrap();
+        write(sub.join("libfoo.a.filelist"), "/sandbox/out/foo.o").unwrap();
+        write(sub.join("libfoo.a"), "keep").unwrap();
+        // Only the extension is volatile, not a file that merely contains the word.
+        write(sub.join("filelist.txt"), "keep").unwrap();
+
+        remove_nondeterministic_out_dir_files_with_list(&dir, &[]);
+
+        assert!(!sub.join("libfoo.a.filelist").exists());
+        assert!(sub.join("libfoo.a").exists());
+        assert!(sub.join("filelist.txt").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn remove_nondeterministic_nonexistent_dir_is_noop() {
         let dir = std::env::temp_dir().join("rules_rust_bin_test_nonexistent_999999999");
         // Must not panic.
