@@ -6,6 +6,7 @@ load(
     "read_user_netrc",
     "use_netrc",
 )
+load("//rust/platform:triple.bzl", "APPLE_TARGET_OSES")
 load(
     "//rust/platform:triple_mappings.bzl",
     "system_to_binary_ext",
@@ -400,6 +401,7 @@ rust_toolchain(
     allocator_library = {allocator_library},
     global_allocator_library = {global_allocator_library},
     dlltool = {dlltool},
+    dsymutil = {dsymutil},
     binary_ext = "{binary_ext}",
     staticlib_ext = "{staticlib_ext}",
     dylib_ext = "{dylib_ext}",
@@ -515,6 +517,14 @@ def BUILD_for_rust_toolchain(
     if target_triple.system == "windows" and target_triple.abi == "gnu":
         dlltool_label = dlltool or str(Label("@llvm//tools:llvm-dlltool"))
 
+    dsymutil_label = None
+    if (
+        target_triple.system in APPLE_TARGET_OSES and
+        exec_triple.system in ("linux", "macos") and
+        exec_triple.arch in ("aarch64", "x86_64")
+    ):
+        dsymutil_label = str(Label("@llvm//tools:dsymutil"))
+
     attrs = dict(
         rust_std_label = std + "rust_std-" + target_triple.str,
         rustc_label = tools + "rustc",
@@ -549,12 +559,14 @@ def BUILD_for_rust_toolchain(
         _build_file_for_rust_toolchain_template.format(
             toolchain_name = name,
             bootstrapping = False,
+            dsymutil = repr(dsymutil_label),
             process_wrapper = "@rules_rust//util/process_wrapper",
             **attrs
         ),
         _build_file_for_rust_toolchain_template.format(
             toolchain_name = name + "_bootstrap",
             bootstrapping = True,
+            dsymutil = "None",
             process_wrapper = "@rules_rust//util/process_wrapper:bootstrap_process_wrapper",
             **attrs
         ),

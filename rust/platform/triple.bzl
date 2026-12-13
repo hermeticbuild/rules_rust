@@ -7,6 +7,9 @@ Triples can be described at the following link:
 https://clang.llvm.org/docs/CrossCompilation.html#target-triple
 """
 
+# Rust target OS names for which rustc uses Mach-O and invokes dsymutil.
+APPLE_TARGET_OSES = ("darwin", "ios", "macos", "tvos", "visionos", "watchos")
+
 def triple(triple):
     """Constructs a struct containing each component of the provided triple
 

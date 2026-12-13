@@ -1282,6 +1282,7 @@ def construct_arguments(
         tuple: A tuple of the following items
             - (struct): A struct of arguments used to run the `Rustc` action
                 - process_wrapper_flags (Args): Arguments for the process wrapper
+                - dsymutil_files (depset[File]): Inputs for dsymutil, if added to PATH.
                 - rustc_path (Args): Arguments for invoking rustc via the process wrapper
                 - rustc_flags (Args): Rust flags for the Rust compiler
                 - all (list): A list of all `Args` objects in the order listed above.
@@ -1569,8 +1570,23 @@ def construct_arguments(
     if toolchain.target_os == "windows" and toolchain.target_abi == "gnu" and toolchain.dlltool:
         rustc_flags.add(toolchain.dlltool, format = "--codegen=dlltool=%s")
 
+    dsymutil_files = depset()
+
     # Link!
     if ("link" in emit and crate_info.type not in ["rlib", "lib"]) or add_flags_for_binary:
+        if toolchain.dsymutil and not toolchain._bootstrapping and not build_metadata and (
+            ("link" in emit and crate_info.type != "staticlib") or
+            (add_flags_for_binary and include_link_flags)
+        ):
+            # rustc invokes dsymutil by name. Pass its File through Args so
+            # Bazel maps the directory before process_wrapper sets PATH.
+            process_wrapper_flags.add_all(
+                [toolchain.dsymutil],
+                before_each = "--prepend-path",
+                map_each = _get_dirname,
+            )
+            dsymutil_files = toolchain.dsymutil_files
+
         # Rust's built-in linker can handle linking wasm files. We don't want to attempt to use the cc
         # linker since it won't understand.
         compilation_mode = ctx.var["COMPILATION_MODE"]
@@ -1887,6 +1903,7 @@ def construct_arguments(
 
     args = struct(
         process_wrapper_flags = process_wrapper_flags,
+        dsymutil_files = dsymutil_files,
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
         extra_rustc_flags = rust_flags_args,
@@ -2518,7 +2535,7 @@ def rustc_compile(
         # Run as normal
         ctx.actions.run(
             executable = process_wrapper,
-            inputs = compile_inputs,
+            inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
             outputs = action_outputs,
             env = env,
             arguments = args.all,

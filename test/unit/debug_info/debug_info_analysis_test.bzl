@@ -80,6 +80,26 @@ def _dsym_folder_test_impl(ctx):
 
 dsym_folder_test = analysistest.make(_dsym_folder_test_impl)
 
+def _dsymutil_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    rustc_action = [action for action in analysistest.target_actions(env) if action.mnemonic == "Rustc"][0]
+    assert_argv_contains(env, rustc_action, "--prepend-path")
+    if "--prepend-path" in rustc_action.argv:
+        path_index = rustc_action.argv.index("--prepend-path") + 1
+        directory = rustc_action.argv[path_index]
+        asserts.true(env, any([
+            file.dirname == directory and file.basename in ("dsymutil", "dsymutil.exe")
+            for file in rustc_action.inputs.to_list()
+        ]), "Expected the dsymutil on PATH to be a declared Rustc input")
+    return analysistest.end(env)
+
+dsymutil_test = analysistest.make(
+    _dsymutil_test_impl,
+    config_settings = {
+        "//command_line_option:extra_toolchains": ["@rust_toolchains//:all"],
+    },
+)
+
 # rustc packs debug info into a dSYM on every Apple target, not only macOS, so
 # check an iOS target too, through a mock Rust toolchain. The library's toolchain
 # still needs a C++ toolchain for iOS, which only a macOS host has. Only the
@@ -350,6 +370,12 @@ def debug_info_analysis_test_suite(name):
         target_compatible_with = ["@platforms//os:macos"],
     )
 
+    dsymutil_test(
+        name = "bin_dsymutil_test",
+        target_under_test = ":myrustbin",
+        target_compatible_with = ["@platforms//os:macos"],
+    )
+
     rust_test(
         name = "myrusttest",
         srcs = ["test.rs"],
@@ -465,6 +491,7 @@ def debug_info_analysis_test_suite(name):
             ":lib_dsym_test",
             ":lib_dsym_ios_test",
             ":bin_dsym_test",
+            ":bin_dsymutil_test",
             ":test_dsym_test",
             ":lib_fission_test",
             ":lib_no_fission_test",
