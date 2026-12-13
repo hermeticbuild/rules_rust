@@ -5,7 +5,7 @@ load("//rust:defs.bzl", "rust_binary", "rust_common", "rust_library", "rust_proc
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:rust.bzl", "rust_library_without_process_wrapper")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix", "assert_env_value")
 load(":wrap.bzl", "wrap")
 
 ENABLE_PIPELINING = {
@@ -25,10 +25,10 @@ def _second_lib_test_impl(ctx):
     rlib_action = [act for act in tut.actions if act.mnemonic == "Rustc"][0]
     metadata_action = [act for act in tut.actions if act.mnemonic == "RustcMetadata"][0]
 
-    # The full action emits link; the metadata action emits only
-    # link with an explicit path (--emit=link=<path>) and uses -Zno-codegen to
-    # produce a hollow rlib (metadata-full).
-    assert_argv_contains(env, rlib_action, "--emit=link")
+    # Both actions emit link with an explicit path (--emit=link=<path>); the
+    # metadata action also uses -Zno-codegen to produce a hollow rlib
+    # (metadata-full).
+    assert_argv_contains_prefix(env, rlib_action, "--emit=link=")
 
     # RustcMetadata uses --emit=link=<path> to redirect the hollow rlib to the
     # declared .rmeta output. Check that it contains the flag with a path.
