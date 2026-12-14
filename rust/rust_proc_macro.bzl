@@ -1,7 +1,7 @@
 """# rust_proc_macro.bzl"""
 
 load(
-    "//rust/private:rust.bzl",
+    "//rust:defs.bzl",
     _rust_proc_macro = "rust_proc_macro",
 )
 

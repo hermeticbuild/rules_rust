@@ -1,8 +1,7 @@
 #![feature(prelude_import)]
+extern crate std;
 #[prelude_import]
 use std::prelude::rust_2021::*;
-#[macro_use]
-extern crate std;
 // This differs from the edition 2015 version because it does not have an `extern proc_macro`
 // statement, which became optional in edition 2018.
 
@@ -18,7 +17,6 @@ const _: () =
         #[rustc_proc_macro_decls]
         #[used]
         #[allow(deprecated)]
-        static _DECLS: &[proc_macro::bridge::client::ProcMacro] =
-            &[proc_macro::bridge::client::ProcMacro::bang("make_answer",
-                            make_answer)];
+        static _DECLS: &[proc_macro::bridge::client::Client] =
+            &[proc_macro::bridge::client::Client::expand1(make_answer)];
     };

@@ -12,7 +12,7 @@ let each rule file supply only what actually differs (the provider type
 and the output-group names it collects).
 """
 
-load(":providers.bzl", "CrateInfo")
+load(":providers.bzl", "CrateInfo", "ProcMacroExecInfo")
 
 def rlocationpath(file, workspace_name):
     """Compute the runfile rlocationpath for a `File`.
@@ -88,9 +88,20 @@ def lint_test_aspect_impl(target, ctx, info_provider, output_group_names):
                 direct_depsets.append(getattr(og, name))
     direct = depset(transitive = direct_depsets)
 
+    if ProcMacroExecInfo in target:
+        # A proc macro forwarder lints the same sources as its exec-built `actual`, so the
+        # transitive checks are those of `actual`, which also cover the proc macro's deps.
+        actual = ctx.rule.attr.actual
+        if type(actual) == "list":
+            actual = actual[0]
+        return [info_provider(
+            direct = direct,
+            checks = actual[info_provider].checks if info_provider in actual else direct,
+        )]
+
     transitive = [direct]
     for dep in getattr(ctx.rule.attr, "deps", []):
-        if info_provider in dep and (CrateInfo not in dep or dep[CrateInfo].type != "proc-macro"):
+        if info_provider in dep and (CrateInfo not in dep or dep[CrateInfo].type != "proc-macro" or ProcMacroExecInfo in dep):
             transitive.append(dep[info_provider].checks)
     for dep in getattr(ctx.rule.attr, "proc_macro_deps", []):
         if info_provider in dep and CrateInfo in dep and dep[CrateInfo].type == "proc-macro":

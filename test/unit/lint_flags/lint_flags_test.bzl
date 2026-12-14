@@ -128,8 +128,8 @@ def lint_flags_test_suite(name):
 
     extra_rustc_flag_present_test(
         name = "proc_macro_lints_apply_in_exec",
-        target_under_test = ":proc_macro_with_lints",
-        lib_exec = ":proc_macro_with_lints",
+        target_under_test = ":proc_macro_with_lints__proc_macro",
+        lib_exec = ":proc_macro_with_lints__proc_macro",
         rustc_flags = [
             "--allow=unknown_lints",
             "--check-cfg=cfg(bazel)",
