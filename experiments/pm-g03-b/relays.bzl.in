@@ -1,0 +1,12 @@
+
+choose(
+    name = "through_lib",
+    label = "lib",
+    flavor = "one",
+)
+
+choose(
+    name = "through_bridge",
+    label = "bridge",
+    flavor = "one",
+)

@@ -1,0 +1,64 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script", "cargo_dep_env")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load(":legacy.bzl", "old_reader")
+
+cargo_build_script(
+    name = "writer",
+    srcs = ["writer.rs"],
+    edition = "2021",
+    links = "original",
+)
+
+old_reader(
+    name = "old_reader",
+    script = "writer",
+)
+
+rust_library(
+    name = "lib",
+    srcs = ["lib.rs"],
+    edition = "2021",
+    deps = ["writer"],
+)
+
+cargo_build_script(
+    name = "first",
+    srcs = ["first.rs"],
+    edition = "2021",
+    link_deps = ["lib"],
+    links = "next",
+)
+
+rust_library(
+    name = "bridge",
+    srcs = ["lib.rs"],
+    edition = "2021",
+    deps = ["first"],
+)
+
+cargo_build_script(
+    name = "second",
+    srcs = ["second.rs"],
+    edition = "2021",
+    link_deps = ["bridge"],
+)
+
+rust_binary(
+    name = "app",
+    srcs = ["app.rs"],
+    edition = "2021",
+    deps = ["second"],
+)
+
+cargo_dep_env(
+    name = "provided",
+    src = "supplied.env",
+    out_dir = "writer",
+)
+
+cargo_build_script(
+    name = "supplied",
+    srcs = ["supplied.rs"],
+    edition = "2021",
+    link_deps = ["provided"],
+)
