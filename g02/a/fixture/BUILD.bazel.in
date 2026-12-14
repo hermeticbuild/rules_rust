@@ -1,0 +1,117 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_proc_macro", "rust_shared_library")
+load(":files.bzl", "materialize")
+
+materialize(
+    name = "root",
+    content = "pub fn value() -> u8 { 47 }",
+    filename = "generated.rs",
+)
+
+materialize(
+    name = "asset",
+    content = select({
+        ":optimized": "9",
+        "//conditions:default": "7",
+    }),
+    filename = "number.txt",
+)
+
+rust_library(
+    name = "generated",
+    srcs = ["root"],
+    crate_root = "root",
+    edition = "2021",
+    rustc_env = {"TMPDIR": "/fixed"},
+)
+
+rust_library(
+    name = "middle",
+    srcs = ["middle.rs"],
+    edition = "2021",
+    deps = ["generated"],
+)
+
+rust_library(
+    name = "staged",
+    srcs = ["staged.rs"],
+    compile_data = ["asset"],
+    edition = "2021",
+)
+
+rust_binary(
+    name = "client",
+    srcs = ["client.rs"],
+    edition = "2021",
+    deps = [
+        "middle",
+        "staged",
+    ],
+)
+
+config_setting(
+    name = "optimized",
+    values = {"compilation_mode": "opt"},
+)
+
+rust_library(
+    name = "common",
+    srcs = ["common.rs"],
+    crate_features = select({
+        ":optimized": ["host"],
+        "//conditions:default": [],
+    }),
+    edition = "2021",
+)
+
+rust_proc_macro(
+    name = "expand",
+    srcs = ["expand.rs"],
+    data = ["asset"],
+    edition = "2021",
+    deps = ["common"],
+)
+
+rust_binary(
+    name = "both",
+    srcs = ["both.rs"],
+    edition = "2021",
+    proc_macro_deps = ["expand"],
+    deps = ["common"],
+)
+
+cargo_build_script(
+    name = "emit",
+    srcs = ["emit.rs"],
+    edition = "2021",
+)
+
+rust_proc_macro(
+    name = "with_script",
+    srcs = ["with_script.rs"],
+    edition = "2021",
+    deps = ["emit"],
+)
+
+rust_binary(
+    name = "both_fallback",
+    srcs = ["both.rs"],
+    compile_data = ["asset"],
+    edition = "2021",
+    proc_macro_deps = ["expand"],
+    deps = ["common"],
+)
+
+rust_shared_library(
+    name = "shared",
+    srcs = ["shared.rs"],
+    edition = "2021",
+    proc_macro_deps = ["with_script"],
+)
+
+rust_shared_library(
+    name = "direct",
+    srcs = ["direct.rs"],
+    edition = "2021",
+    deps = ["emit"],
+)

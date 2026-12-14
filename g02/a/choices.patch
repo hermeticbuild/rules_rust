@@ -1,0 +1,15 @@
+diff --git a/rust/private/rust.bzl b/rust/private/rust.bzl
+index fd581eec5..1dfd3127f 100644
+--- a/rust/private/rust.bzl
++++ b/rust/private/rust.bzl
+@@ -216,6 +216,10 @@ def _rust_library_common(ctx, crate_type):
+         output_hash = None
+     else:
+         output_hash = determine_output_hash(crate_root, ctx.label)
++        if not crate_root.is_source:
++            # G0.2 projection of directly visible target choices.
++            variant = (ctx.attr.crate_features, [dep.label for dep in deps + proc_macro_deps])
++            output_hash = repr(abs(hash(output_hash) + hash(repr(variant))))
+
+     rust_lib_name = determine_lib_name(
+         crate_name,

@@ -5,7 +5,7 @@ index 821035207..b5db1159e 100644
 @@ -1474,6 +1474,11 @@ def construct_arguments(
          rustc_flags.add(output_hash, format = "--codegen=metadata=-%s")
          rustc_flags.add(output_hash, format = "--codegen=extra-filename=-%s")
- 
+
 +        # G0.2 experiment. Both actions must supply the same ordered inputs.
 +        if not crate_info.root.is_source and tool_file == toolchain.rustc:
 +            process_wrapper_flags.add_all(crate_info.srcs, before_each = "--metadata-input")
@@ -20,14 +20,14 @@ index 4accc7427..b6c2182d5 100644
 +++ b/rust/private/utils.bzl
 @@ -222,7 +222,9 @@ def determine_output_hash(crate_root, label):
      """
- 
+
      # Take the absolute value of hash() since it could be negative.
 -    h = abs(hash(crate_root.path) + hash(repr(label)))
 +    # Keep ordinary sources (including external paths) byte-for-byte unchanged.
 +    path = crate_root.path if crate_root.is_source else crate_root.short_path
 +    h = abs(hash(path) + hash(repr(label)))
      return repr(h)
- 
+
  def get_preferred_artifact(library_to_link, use_pic):
 diff --git a/util/process_wrapper/options.rs b/util/process_wrapper/options.rs
 index 1f958fb79..352dddf53 100644
@@ -47,7 +47,7 @@ index 1f958fb79..352dddf53 100644
      flags.define_flag("--volatile-status-file", "", &mut volatile_status_file_raw);
      flags.define_flag(
 @@ -359,6 +365,23 @@ pub(crate) fn options() -> Result<Options, OptionError> {
- 
+
      // Append all the arguments fetched from files to those provided via command line.
      child_args.append(&mut file_arguments);
 +    if let Some(inputs) = metadata_inputs {

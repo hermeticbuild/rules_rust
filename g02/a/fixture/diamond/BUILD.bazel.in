@@ -1,0 +1,207 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//:files.bzl", "materialize")
+load(":variants.bzl", "flavor", "variant")
+
+flavor(
+    name = "flavor",
+    build_setting_default = "one",
+)
+
+config_setting(
+    name = "two",
+    flag_values = {":flavor": "two"},
+)
+
+number = select({
+    ":two": "22",
+    "//conditions:default": "11",
+})
+
+# Diagnostic only. Existing caller knows its own transition. A generic rust_library
+# does not know the name of this setting or which configured variant gets selected.
+config_setting(
+    name = "explicit_two",
+    define_values = {"probe_disambiguator": "enabled"},
+    flag_values = {":flavor": "two"},
+)
+
+explicit = select({
+    ":explicit_two": ["-Cmetadata=chosen-two"],
+    "//conditions:default": [],
+})
+
+materialize(
+    name = "generate",
+    content = "pub fn value() -> u8 { " + number + " }",
+    filename = "value.rs",
+)
+
+materialize(
+    name = "feature",
+    content = "pub fn value() -> u8 { if cfg!(feature=\"two\") { 22 } else { 11 } }",
+    filename = "feature.rs",
+)
+
+materialize(
+    name = "dep",
+    content = "pub fn value() -> u8 { choice::value() }",
+    filename = "dep.rs",
+)
+
+materialize(
+    name = "data",
+    content = number,
+    filename = "data.txt",
+)
+
+rust_library(
+    name = "one_dep",
+    srcs = ["one.rs"],
+    crate_name = "choice",
+    edition = "2021",
+)
+
+rust_library(
+    name = "two_dep",
+    srcs = ["two.rs"],
+    crate_name = "choice",
+    edition = "2021",
+)
+
+rust_library(
+    name = "generated",
+    srcs = ["generate"],
+    crate_name = "value",
+    crate_root = "generate",
+    edition = "2021",
+    rustc_flags = explicit,
+)
+
+rust_library(
+    name = "data_only",
+    srcs = ["asset.rs"],
+    compile_data = ["data"],
+    crate_name = "value",
+    edition = "2021",
+    rustc_flags = explicit,
+)
+
+rust_library(
+    name = "hand",
+    srcs = ["value.rs"],
+    crate_features = select({
+        ":two": ["two"],
+        "//conditions:default": [],
+    }),
+    crate_name = "value",
+    edition = "2021",
+    rustc_flags = explicit,
+)
+
+rust_library(
+    name = "by_feature",
+    srcs = ["feature"],
+    crate_features = select({
+        ":two": ["two"],
+        "//conditions:default": [],
+    }),
+    crate_name = "value",
+    crate_root = "feature",
+    edition = "2021",
+    rustc_flags = explicit,
+)
+
+rust_library(
+    name = "by_dep",
+    srcs = ["dep"],
+    crate_name = "value",
+    crate_root = "dep",
+    edition = "2021",
+    rustc_flags = explicit,
+    deps = select({
+        ":two": ["two_dep"],
+        "//conditions:default": ["one_dep"],
+    }),
+)
+
+rust_library(
+    name = "inner",
+    srcs = ["generate"],
+    crate_name = "choice",
+    crate_root = "generate",
+    edition = "2021",
+    rustc_flags = explicit,
+)
+
+rust_library(
+    name = "nested",
+    srcs = ["dep"],
+    crate_name = "value",
+    crate_root = "dep",
+    edition = "2021",
+    rustc_flags = explicit,
+    deps = ["inner"],
+)
+
+cases = [
+    "nested",
+    "generated",
+    "hand",
+    "by_feature",
+    "by_dep",
+    "data_only",
+]
+
+[
+    variant(
+        name = source + which,
+        flavor = which,
+        lib = source,
+    )
+    for source in cases
+    for which in [
+        "one",
+        "two",
+    ]
+]
+
+[
+    rust_library(
+        name = source + "_" + side,
+        srcs = ["branch.rs"],
+        crate_name = side,
+        edition = "2021",
+        deps = [source + which],
+    )
+    for source in cases
+    for (side, which) in [
+        ("left", "one"),
+        ("right", "two"),
+    ]
+]
+
+[
+    rust_binary(
+        name = source + suffix,
+        srcs = ["main.rs"],
+        edition = "2021",
+        deps = [source + "_" + side for side in order],
+    )
+    for source in cases
+    for (suffix, order) in [
+        (
+            "_lr",
+            [
+                "left",
+                "right",
+            ],
+        ),
+        (
+            "_rl",
+            [
+                "right",
+                "left",
+            ],
+        ),
+    ]
+]
