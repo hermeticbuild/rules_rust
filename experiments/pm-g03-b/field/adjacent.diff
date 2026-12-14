@@ -1,0 +1,20 @@
+diff --git a/edge/provided.bzl b/edge/provided.bzl
+index 68f93e7..f3d65e9 100644
+--- a/edge/provided.bzl
++++ b/edge/provided.bzl
+@@ -5,4 +5,8 @@ load("@rules_rust//rust:rust_common.bzl", "BuildInfo")
+ def _impl(ctx):
+     f = ctx.actions.declare_file("provided.env")
++    raw = ctx.actions.declare_file("provided.env.raw")
++    table = ctx.actions.declare_file("provided.env.raw.bindings")
++    ctx.actions.write(raw, "KEEP=wrong-neighbor\nTOKEN=bad\n")
++    ctx.actions.write(table, "unrelated data\n")
+     d = ctx.actions.declare_directory("provided.out_dir")
+     ctx.actions.write(f, "KEEP=foo\\\nbar\nTOKEN=${out_dir}\n")
+@@ -15,5 +19,5 @@ def _impl(ctx):
+         link_search_paths = None,
+         flags = None,
+-        build_script_data = depset(),
++        build_script_data = depset([table, raw]),
+         compile_data = depset(),
+     )]

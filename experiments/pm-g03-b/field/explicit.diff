@@ -1,0 +1,83 @@
+diff --git a/cargo/private/cargo_build_script.bzl b/cargo/private/cargo_build_script.bzl
+index 17cf5a6..9438db4 100644
+--- a/cargo/private/cargo_build_script.bzl
++++ b/cargo/private/cargo_build_script.bzl
+@@ -812,8 +812,8 @@ def _cargo_build_script_impl(ctx):
+             build_script_inputs.extend(record)
+             directories.extend(record[2:])
+
+-    data = depset([dep_env_out, bindings] + directories, transitive = script_data)
+-    args.add_all([f for f in data.to_list() if f.is_directory], format_each = "--binding-dir=%s", expand_directories = False)
++    foreign_dirs = depset(directories).to_list()
++    args.add_all(foreign_dirs, format_each = "--binding-dir=%s", expand_directories = False)
+
+     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
+         build_script_inputs.append(dep_build_info.out_dir)
+@@ -865,7 +865,7 @@ def _cargo_build_script_impl(ctx):
+         use_default_shell_env = use_default_shell_env,
+     )
+
+-    files = [dep_env_out, bindings, out_dir] + [f for f in data.to_list() if f.is_directory]
++    files = [dep_env_out, bindings, out_dir] + foreign_dirs
+     project = ctx.actions.args()
+     project.add_joined(files, format_joined = "--project=%s", join_with = "\n", expand_directories = False)
+     project.add(public_dep_env)
+@@ -891,7 +891,12 @@ def _cargo_build_script_impl(ctx):
+             link_search_paths = link_search_paths,
+             bin_link_flags = bin_link_flags,
+             cdylib_link_flags = cdylib_link_flags,
+-            build_script_data = data,
++            build_script_data = depset(transitive = script_data),
++            _cargo_records = struct(
++                raw = dep_env_out,
++                bindings = bindings,
++                foreign_dirs = tuple(foreign_dirs),
++            ),
+             compile_data = depset([runfiles_dir] + extra_output),
+         ),
+         OutputGroupInfo(
+diff --git a/rust/private/cargo_records.bzl b/rust/private/cargo_records.bzl
+index cf7c4b6..d9006d8 100644
+--- a/rust/private/cargo_records.bzl
++++ b/rust/private/cargo_records.bzl
+@@ -1,11 +1,7 @@
+ """G0.3 probe only. Slots are local to one writer and its files."""
+
+ def cargo_record_inputs(info):
+-    if not info.dep_env or not info.out_dir:
++    records = getattr(info, "_cargo_records", None)
++    if not records:
+         return []
+-    data = getattr(info, "build_script_data", depset()).to_list()
+-    owned = {f.path: f for f in data if f.owner == info.dep_env.owner}
+-    raw = owned.get(info.dep_env.path + ".raw")
+-    if raw and raw.path + ".bindings" in owned:
+-        return [raw, owned[raw.path + ".bindings"], info.out_dir] + [d for d in data if d.is_directory]
+-    return []
++    return [records.raw, records.bindings, info.out_dir] + list(records.foreign_dirs)
+diff --git a/rust/private/providers.bzl b/rust/private/providers.bzl
+index a560b8f..a7f5caa 100644
+--- a/rust/private/providers.bzl
++++ b/rust/private/providers.bzl
+@@ -81,6 +81,7 @@ CrateGroupInfo = provider(
+ BuildInfo = provider(
+     doc = "A provider containing `rustc` build settings for a given Crate.",
+     fields = {
++        "_cargo_records": "Optional experimental Cargo metadata file, binding table and ordered directory inputs.",
+         "bin_link_flags": "Optional[File]: file of binary-scoped `BIN=-Clink-arg=FLAG` records in emission order. Empty BIN applies to all binaries; otherwise matched exactly against `cargo_bin_name`.",
+         "build_script_data": "Depset[File]: Data inputs used by the build script that may also be referenced by its direct dependent.",
+         "cdylib_link_flags": "Optional[File]: file of `-Clink-arg`s to pass to rustc only when the crate is built as a cdylib (`cargo::rustc-cdylib-link-arg`); propagated transitively to cdylibs.",
+diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+index eb9f802..3152ffb 100644
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -3410,6 +3410,9 @@ def _process_build_scripts(
+             out_dir = build_info.out_dir
+             direct_inputs.append(build_info.out_dir)
+         build_env_file = build_info.rustc_env
++        if build_env_file:
++            # The wrapper needs the binding table and typed roots, never raw DEP.
++            direct_inputs.extend(cargo_record_inputs(build_info)[1:])
+         if build_info.flags:
+             build_flags_files.append(build_info.flags)
+         if build_info.linker_flags and include_link_flags:
