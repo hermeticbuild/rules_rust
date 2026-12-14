@@ -22,7 +22,8 @@ def _assert_not_stamped(env, action):
 
 def _assert_stamped(env, target, action):
     assert_argv_contains(env, action, "--volatile-status-file")
-    assert_argv_contains(env, action, "bazel-out/volatile-status.txt")
+    volatile = action.argv[action.argv.index("--volatile-status-file") + 1]
+    asserts.true(env, volatile.endswith("/volatile_status.runfiles/volatile-status.txt"))
     assert_argv_contains_not(env, action, "--stable-status-file")
     assert_argv_contains_not(env, action, "bazel-out/stable-status.txt")
     assert_argv_contains(env, action, "--resolved-env-file")
@@ -32,9 +33,12 @@ def _assert_stamped(env, target, action):
     assert_argv_contains_not(env, resolvers[0], "--volatile-status-file")
     compile_inputs = [file.path for file in action.inputs.to_list()]
     resolver_inputs = [file.path for file in resolvers[0].inputs.to_list()]
-    asserts.true(env, "bazel-out/volatile-status.txt" in compile_inputs)
+    asserts.true(env, volatile.removesuffix(".runfiles/volatile-status.txt") in compile_inputs)
     asserts.false(env, "bazel-out/stable-status.txt" in compile_inputs)
-    asserts.true(env, "bazel-out/stable-status.txt" in resolver_inputs)
+    stable = resolvers[0].argv[resolvers[0].argv.index("--stable-status-file") + 1]
+    asserts.true(env, stable.endswith(".stable-status.txt"))
+    asserts.true(env, stable in resolver_inputs)
+    asserts.false(env, stable in compile_inputs)
     asserts.false(env, "bazel-out/volatile-status.txt" in resolver_inputs)
 
 def _stamp_build_flag_test_impl(ctx, flag_value):

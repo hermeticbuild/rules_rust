@@ -2432,7 +2432,12 @@ def rustc_compile(
         env["RUSTC_BOOTSTRAP"] = "1"
     env.update(extra_env)
 
+    status_tools = []
     if stamp:
+        # Stage status inputs below the configuration directory. Mapping a
+        # direct bazel-out/<status> input aliases the mapped output root.
+        stable = ctx.actions.declare_file(crate_info.output.basename + ".stable-status.txt", sibling = crate_info.output)
+        ctx.actions.symlink(output = stable, target_file = ctx.info_file)
         declared_env = ctx.actions.declare_file(crate_info.output.basename + ".declared-env.json", sibling = crate_info.output)
         resolved_env = ctx.actions.declare_file(crate_info.output.basename + ".stamped-env.json", sibling = crate_info.output)
 
@@ -2445,14 +2450,14 @@ def rustc_compile(
         stamp_args = ctx.actions.args()
         stamp_args.add("--resolve-stamp-env")
         stamp_args.add("--output", resolved_env)
-        stamp_args.add("--stable-status-file", ctx.info_file)
+        stamp_args.add("--stable-status-file", stable)
         stamp_args.add("--declared-env-file", declared_env)
         stamp_args.add_all(build_env_files, before_each = "--env-file")
         if out_dir != None:
             stamp_args.add("--ignore-env-key", "OUT_DIR")
         ctx.actions.run(
             executable = rust_toolchain.process_wrapper,
-            inputs = build_env_files + [declared_env, ctx.info_file],
+            inputs = build_env_files + [declared_env, stable],
             outputs = [resolved_env],
             arguments = [stamp_args],
             mnemonic = "RustStampEnv",
@@ -2460,15 +2465,24 @@ def rustc_compile(
             toolchain = toolchain,
         )
 
-        # Bazel ignores volatile status changes in its local incremental cache.
-        # Read it when rustc runs so a source edit picks up the current values.
-        stamp_inputs = [resolved_env, ctx.version_file]
-        args.process_wrapper_flags.add("--resolved-env-file", resolved_env)
-        args.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
+        # A symlink output would lose the constant-metadata property of
+        # version_file. A runfiles entry preserves it and stays current when
+        # another input triggers a compile. Keep custom rule callers working.
+        stamp_inputs = [resolved_env]
+        if hasattr(attr, "_status_inputs"):
+            status = attr._status_inputs[DefaultInfo].files_to_run
+            status_tools.append(status)
+        else:
+            stamp_inputs.append(ctx.version_file)
+        for compile_args in [args, args_metadata]:
+            if compile_args:
+                compile_args.process_wrapper_flags.add("--resolved-env-file", resolved_env)
+                if status_tools:
+                    compile_args.process_wrapper_flags.add("--volatile-status-file", status.executable, format = "%s.runfiles/volatile-status.txt")
+                else:
+                    compile_args.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
         compile_inputs = depset(stamp_inputs, transitive = [compile_inputs])
         if args_metadata:
-            args_metadata.process_wrapper_flags.add("--resolved-env-file", resolved_env)
-            args_metadata.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
             compile_inputs_metadata = depset(stamp_inputs, transitive = [compile_inputs_metadata])
 
     # For a cdylib that might be added as a dependency to a cc_* target on Windows, it is important to include the
@@ -2536,6 +2550,7 @@ def rustc_compile(
         ctx.actions.run(
             executable = process_wrapper,
             inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
+            tools = status_tools,
             outputs = action_outputs,
             env = env,
             arguments = args.all,
@@ -2549,6 +2564,7 @@ def rustc_compile(
             ctx.actions.run(
                 executable = process_wrapper,
                 inputs = compile_inputs_metadata,
+                tools = status_tools,
                 outputs = [build_metadata] + [x for x in [rustc_rmeta_output] if x],
                 env = env,
                 arguments = args_metadata.all,

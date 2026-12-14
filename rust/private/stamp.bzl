@@ -6,6 +6,19 @@ This module can be removed likely after the following PRs ar addressed:
 
 load("//rust/private:utils.bzl", "dedent")
 
+def _status_inputs_impl(ctx):
+    # This diagnostic anchor is only used for its runfiles, never executed.
+    anchor = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(anchor, "", is_executable = True)
+    return [DefaultInfo(
+        executable = anchor,
+        runfiles = ctx.runfiles(root_symlinks = {
+            "volatile-status.txt": ctx.version_file,
+        }),
+    )]
+
+status_inputs = rule(implementation = _status_inputs_impl, executable = True)
+
 StampSettingInfo = provider(
     doc = "Information about the `--stamp` command line flag",
     fields = {

@@ -959,6 +959,11 @@ _COMMON_ATTRS = {
         doc = "A setting used to determine whether or not the `--stamp` flag is enabled",
         default = Label("//rust/private:stamp"),
     ),
+    "_status_inputs": attr.label(
+        default = Label("//rust/private:volatile_status"),
+        cfg = "exec",
+        executable = True,
+    ),
     "skip_per_crate_rustc_flags": attr.bool(
         doc = dedent("""\
             If True, the `per_crate_rustc_flag` setting is trimmed from this
