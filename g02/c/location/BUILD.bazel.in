@@ -1,0 +1,51 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("//:files.bzl", "materialize")
+load(":provider.bzl", "check_provider")
+
+materialize(
+    name = "asset",
+    content = "blue",
+    filename = "selected/asset.dat",
+)
+
+materialize(
+    name = "decoy",
+    content = "pink",
+    filename = "decoy/asset.dat",
+)
+
+materialize(
+    name = "settings",
+    content = "--cfg=read_settings\n",
+    filename = "selected/settings.args",
+)
+
+materialize(
+    name = "supplied",
+    content = "WINNER=overridden\nLITERAL=${input_0} manual/bazel-out/example\n",
+    filename = "supplied.env",
+)
+
+rust_binary(
+    name = "reader",
+    srcs = ["reader.rs"],
+    compile_data = [
+        "decoy",
+        "asset",
+        "settings",
+    ],
+    edition = "2021",
+    rustc_env = {
+        "ASSET": "$(location :asset)",
+        "EMBEDDED": "prefix[$(execpath :asset)]%",
+        "WINNER": "$(execpath :asset)",
+    },
+    rustc_env_files = ["supplied"],
+    rustc_flags = ["@$(execpath :settings)"],
+)
+
+check_provider(
+    name = "contract",
+    asset = "asset",
+    target = "reader",
+)

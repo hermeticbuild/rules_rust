@@ -1,0 +1,28 @@
+--- a/util/process_wrapper/options.rs
++++ b/util/process_wrapper/options.rs
+@@ -247,8 +247,23 @@
+         // sync with where the file is actually materialized.
+         subst_mappings.push(("out_dir".to_owned(), out_dir.to_owned()));
+     }
+-    let volatile_stamp_mappings =
+-        volatile_status_file_raw.map_or_else(Vec::new, |s| read_stamp_status_to_array(s).unwrap());
++    let volatile_stamp_mappings = if let Some(mut path) = volatile_status_file_raw {
++        // G0.2 diagnostic only. Check an unescaped manifest entry on Darwin.
++        if let Some(root) = path.strip_suffix(".runfiles/volatile-status.txt") {
++            if !Path::new(&path).exists() {
++                let manifest = std::fs::read_to_string(format!("{root}.runfiles_manifest"))
++                    .map_err(|e| OptionError::Generic(e.to_string()))?;
++                path = manifest
++                    .lines()
++                    .find_map(|line| line.strip_prefix("volatile-status.txt "))
++                    .ok_or_else(|| OptionError::Generic("missing volatile runfile".into()))?
++                    .to_owned();
++            }
++        }
++        read_stamp_status_to_array(path).map_err(OptionError::Generic)?
++    } else {
++        Vec::new()
++    };
+     let mut environment_file_block = env_from_files(env_file_raw.unwrap_or_default())?;
+     if let Some(path) = resolved_env_file_raw {
+         environment_file_block
