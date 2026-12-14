@@ -1,0 +1,35 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+
+cargo_build_script(
+    name = "writer",
+    srcs = ["writer.rs"],
+    edition = "2021",
+    links = "producer",
+)
+
+rust_library(
+    name = "carrier",
+    srcs = ["carrier.rs"],
+    edition = "2021",
+    deps = ["writer"],
+)
+
+cargo_build_script(
+    name = "reader",
+    srcs = ["reader.rs"],
+    build_script_env_files = ["continuation.env"],
+    data = ["Cargo.toml"],
+    edition = "2021",
+    link_deps = ["carrier"],
+)
+
+rust_binary(
+    name = "app",
+    srcs = ["app.rs"],
+    edition = "2021",
+    deps = [
+        "carrier",
+        "reader",
+    ],
+)

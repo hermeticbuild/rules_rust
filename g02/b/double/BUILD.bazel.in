@@ -1,0 +1,67 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load(":variants.bzl", "choose", "flavor")
+
+flavor(
+    name = "flavor",
+    build_setting_default = "one",
+)
+
+config_setting(
+    name = "is_two",
+    flag_values = {":flavor": "two"},
+)
+
+cargo_build_script(
+    name = "writer",
+    srcs = ["writer.rs"],
+    edition = "2021",
+    links = select({
+        ":is_two": "two",
+        "//conditions:default": "one",
+    }),
+)
+
+rust_library(
+    name = "lib",
+    srcs = ["lib.rs"],
+    edition = "2021",
+    deps = ["writer"],
+)
+
+[
+    choose(
+        name = name,
+        flavor = name,
+        label = "lib",
+    )
+    for name in [
+        "one",
+        "two",
+    ]
+]
+
+[
+    cargo_build_script(
+        name = name,
+        srcs = ["join.rs"],
+        edition = "2021",
+        link_deps = order,
+    )
+    for name, order in [
+        (
+            "lr",
+            [
+                "one",
+                "two",
+            ],
+        ),
+        (
+            "rl",
+            [
+                "two",
+                "one",
+            ],
+        ),
+    ]
+]
