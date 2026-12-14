@@ -495,18 +495,6 @@ def _get_linker_path(linker_config):
         action_name = linker_config.action_name,
     )
 
-def _linker_files(cc_toolchain):
-    if not cc_toolchain:
-        return depset()
-    if hasattr(cc_toolchain, "_linker_files"):
-        return cc_toolchain._linker_files
-    return cc_toolchain.linker_files()
-
-def _exact_linker_file(path, files):
-    # A basename can name several tools. Bind only the exact, unique artifact.
-    matches = [f for f in files if f.path == path]
-    return matches[0] if len(matches) == 1 else None
-
 def _get_linker_env(linker_config):
     if linker_config.variables == None:
         return {}
@@ -948,7 +936,12 @@ def collect_inputs(
     # rules_rust is not coupled with Bazel release. Remove conditional and change to
     # _linker_files once Starlark CcToolchainInfo is visible to Bazel.
     # https://github.com/bazelbuild/rules_rust/issues/2425
-    linker_depset = _linker_files(cc_toolchain)
+    if not cc_toolchain:
+        linker_depset = depset()
+    elif hasattr(cc_toolchain, "_linker_files"):
+        linker_depset = cc_toolchain._linker_files
+    else:
+        linker_depset = cc_toolchain.linker_files()
     compilation_mode = ctx.var["COMPILATION_MODE"]
 
     use_pic = should_use_pic(
@@ -1155,21 +1148,6 @@ def has_location_expansion(values):
             if directive in value:
                 return True
     return False
-
-def _generated_location(raw, expanded, targets):
-    # G0.2 experiment for one singular directive. Only bind the exact
-    # expansion of that directive against the already declared inputs.
-    if not expanded or raw.count("$") != 1 or raw.count(")") != 1:
-        return None
-    before, _, directive = raw.partition("$(")
-    if not directive.startswith(("execpath ", "location ")):
-        return None
-    after = directive.partition(")")[2]
-    for target in targets:
-        for artifact in target[DefaultInfo].files.to_list():
-            if not artifact.is_source and expanded == before + "${pwd}/" + artifact.path + after:
-                return artifact, before.replace("%", "%%") + "${pwd}/%s" + after.replace("%", "%%")
-    return None
 
 def _args_map_bin_dir(file):
     """Extract `bazel-out/<config>/bin` from a File whose path lives in the configuration's bin directory.
@@ -1674,18 +1652,11 @@ def construct_arguments(
                 if sdkroot != None:
                     env["SDKROOT"] = sdkroot
 
-            linker_file = linker_config.rust_linker or _exact_linker_file(
-                _get_linker_path(linker_config),
-                _linker_files(cc_toolchain).to_list(),
+            rustc_flags.add_all(
+                [linker_config],
+                map_each = _get_linker_path,
+                format_each = "--codegen=linker=%s",
             )
-            if linker_file:
-                rustc_flags.add(linker_file, format = "--codegen=linker=%s")
-            else:
-                rustc_flags.add_all(
-                    [linker_config],
-                    map_each = _get_linker_path,
-                    format_each = "--codegen=linker=%s",
-                )
 
             # Split link args into individual "--codegen=link-arg=" flags to handle nested spaces.
             # Additional context: https://github.com/rust-lang/rust/pull/36574
@@ -1894,18 +1865,15 @@ def construct_arguments(
 
     # Add target specific flags last, so they can override previous flags
     authored_rustc_flags = getattr(attr, "rustc_flags", [])
-    expanded_flags = expand_list_element_locations(ctx, authored_rustc_flags, data_paths, {})
-    if has_location_expansion(authored_rustc_flags):
-        for raw, expanded in zip(authored_rustc_flags, expanded_flags):
-            if map_flag and map_flag(expanded) == None:
-                continue
-            location = _generated_location(raw, expanded, data_paths)
-            if location:
-                rustc_flags.add_all([location[0]], format_each = location[1], expand_directories = False)
-            else:
-                rustc_flags.add(expanded)
-    else:
-        rustc_flags.add_all(expanded_flags, map_each = map_flag)
+    rustc_flags.add_all(
+        expand_list_element_locations(
+            ctx,
+            authored_rustc_flags,
+            data_paths,
+            {},
+        ),
+        map_each = map_flag,
+    )
 
     # Needed for bzlmod-aware runfiles resolution.
     env["REPOSITORY_NAME"] = ctx.label.workspace_name
@@ -2464,31 +2432,7 @@ def rustc_compile(
         env["RUSTC_BOOTSTRAP"] = "1"
     env.update(extra_env)
 
-    # The wrapper already consumes --env-file before resolving substitutions.
-    # A same-spawn parameter file gets the consumer's layout. Prepend it so
-    # supplied env files still win. Keep env_from_args intact for CrateInfo.
-    location_args = []
-    if not skip_expanding_rustc_env and not rust_toolchain._bootstrapping and has_location_expansion(crate_info.rustc_env.values()):
-        data_paths = depset(direct = getattr(attr, "data", []), transitive = [crate_info.compile_data_targets]).to_list()
-        for key, raw in crate_info.rustc_env.items():
-            if key in extra_env or "\n" in raw or "\r" in raw or "{" in raw or raw.endswith("\\"):
-                continue
-            location = _generated_location(raw, env.get(key), data_paths)
-            if location:
-                if not location_args:
-                    records = ctx.actions.args()
-                    records.set_param_file_format("multiline")
-                    records.use_param_file("%s", use_always = True)
-                    location_args = [ctx.actions.args().add("--env-file"), records]
-                records.add_all([location[0]], format_each = key.replace("%", "%%") + "=" + location[1], expand_directories = False)
-                env.pop(key)
-
-    status_tools = []
     if stamp:
-        # Stage status inputs below the configuration directory. Mapping a
-        # direct bazel-out/<status> input aliases the mapped output root.
-        stable = ctx.actions.declare_file(crate_info.output.basename + ".stable-status.txt", sibling = crate_info.output)
-        ctx.actions.symlink(output = stable, target_file = ctx.info_file)
         declared_env = ctx.actions.declare_file(crate_info.output.basename + ".declared-env.json", sibling = crate_info.output)
         resolved_env = ctx.actions.declare_file(crate_info.output.basename + ".stamped-env.json", sibling = crate_info.output)
 
@@ -2501,14 +2445,14 @@ def rustc_compile(
         stamp_args = ctx.actions.args()
         stamp_args.add("--resolve-stamp-env")
         stamp_args.add("--output", resolved_env)
-        stamp_args.add("--stable-status-file", stable)
+        stamp_args.add("--stable-status-file", ctx.info_file)
         stamp_args.add("--declared-env-file", declared_env)
         stamp_args.add_all(build_env_files, before_each = "--env-file")
         if out_dir != None:
             stamp_args.add("--ignore-env-key", "OUT_DIR")
         ctx.actions.run(
             executable = rust_toolchain.process_wrapper,
-            inputs = build_env_files + [declared_env, stable],
+            inputs = build_env_files + [declared_env, ctx.info_file],
             outputs = [resolved_env],
             arguments = [stamp_args],
             mnemonic = "RustStampEnv",
@@ -2516,24 +2460,15 @@ def rustc_compile(
             toolchain = toolchain,
         )
 
-        # A symlink output would lose the constant-metadata property of
-        # version_file. A runfiles entry preserves it and stays current when
-        # another input triggers a compile. Keep custom rule callers working.
-        stamp_inputs = [resolved_env]
-        if hasattr(attr, "_status_inputs"):
-            status = attr._status_inputs[DefaultInfo].files_to_run
-            status_tools.append(status)
-        else:
-            stamp_inputs.append(ctx.version_file)
-        for compile_args in [args, args_metadata]:
-            if compile_args:
-                compile_args.process_wrapper_flags.add("--resolved-env-file", resolved_env)
-                if status_tools:
-                    compile_args.process_wrapper_flags.add("--volatile-status-file", status.executable, format = "%s.runfiles/volatile-status.txt")
-                else:
-                    compile_args.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
+        # Bazel ignores volatile status changes in its local incremental cache.
+        # Read it when rustc runs so a source edit picks up the current values.
+        stamp_inputs = [resolved_env, ctx.version_file]
+        args.process_wrapper_flags.add("--resolved-env-file", resolved_env)
+        args.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
         compile_inputs = depset(stamp_inputs, transitive = [compile_inputs])
         if args_metadata:
+            args_metadata.process_wrapper_flags.add("--resolved-env-file", resolved_env)
+            args_metadata.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
             compile_inputs_metadata = depset(stamp_inputs, transitive = [compile_inputs_metadata])
 
     # For a cdylib that might be added as a dependency to a cc_* target on Windows, it is important to include the
@@ -2601,10 +2536,9 @@ def rustc_compile(
         ctx.actions.run(
             executable = process_wrapper,
             inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
-            tools = status_tools,
             outputs = action_outputs,
             env = env,
-            arguments = location_args + args.all,
+            arguments = args.all,
             mnemonic = mnemonic,
             progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
@@ -2615,10 +2549,9 @@ def rustc_compile(
             ctx.actions.run(
                 executable = process_wrapper,
                 inputs = compile_inputs_metadata,
-                tools = status_tools,
                 outputs = [build_metadata] + [x for x in [rustc_rmeta_output] if x],
                 env = env,
-                arguments = location_args + args_metadata.all,
+                arguments = args_metadata.all,
                 mnemonic = metadata_mnemonic,
                 progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
