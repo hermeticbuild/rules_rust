@@ -1156,6 +1156,21 @@ def has_location_expansion(values):
                 return True
     return False
 
+def _generated_location(raw, expanded, targets):
+    # G0.2 experiment for one singular directive. Only bind the exact
+    # expansion of that directive against the already declared inputs.
+    if not expanded or raw.count("$") != 1 or raw.count(")") != 1:
+        return None
+    before, _, directive = raw.partition("$(")
+    if not directive.startswith(("execpath ", "location ")):
+        return None
+    after = directive.partition(")")[2]
+    for target in targets:
+        for artifact in target[DefaultInfo].files.to_list():
+            if not artifact.is_source and expanded == before + "${pwd}/" + artifact.path + after:
+                return artifact, before.replace("%", "%%") + "${pwd}/%s" + after.replace("%", "%%")
+    return None
+
 def _args_map_bin_dir(file):
     """Extract `bazel-out/<config>/bin` from a File whose path lives in the configuration's bin directory.
 
@@ -1879,15 +1894,18 @@ def construct_arguments(
 
     # Add target specific flags last, so they can override previous flags
     authored_rustc_flags = getattr(attr, "rustc_flags", [])
-    rustc_flags.add_all(
-        expand_list_element_locations(
-            ctx,
-            authored_rustc_flags,
-            data_paths,
-            {},
-        ),
-        map_each = map_flag,
-    )
+    expanded_flags = expand_list_element_locations(ctx, authored_rustc_flags, data_paths, {})
+    if has_location_expansion(authored_rustc_flags):
+        for raw, expanded in zip(authored_rustc_flags, expanded_flags):
+            if map_flag and map_flag(expanded) == None:
+                continue
+            location = _generated_location(raw, expanded, data_paths)
+            if location:
+                rustc_flags.add_all([location[0]], format_each = location[1], expand_directories = False)
+            else:
+                rustc_flags.add(expanded)
+    else:
+        rustc_flags.add_all(expanded_flags, map_each = map_flag)
 
     # Needed for bzlmod-aware runfiles resolution.
     env["REPOSITORY_NAME"] = ctx.label.workspace_name
@@ -2446,6 +2464,25 @@ def rustc_compile(
         env["RUSTC_BOOTSTRAP"] = "1"
     env.update(extra_env)
 
+    # The wrapper already consumes --env-file before resolving substitutions.
+    # A same-spawn parameter file gets the consumer's layout. Prepend it so
+    # supplied env files still win. Keep env_from_args intact for CrateInfo.
+    location_args = []
+    if not skip_expanding_rustc_env and not rust_toolchain._bootstrapping and has_location_expansion(crate_info.rustc_env.values()):
+        data_paths = depset(direct = getattr(attr, "data", []), transitive = [crate_info.compile_data_targets]).to_list()
+        for key, raw in crate_info.rustc_env.items():
+            if key in extra_env or "\n" in raw or "\r" in raw or "{" in raw or raw.endswith("\\"):
+                continue
+            location = _generated_location(raw, env.get(key), data_paths)
+            if location:
+                if not location_args:
+                    records = ctx.actions.args()
+                    records.set_param_file_format("multiline")
+                    records.use_param_file("%s", use_always = True)
+                    location_args = [ctx.actions.args().add("--env-file"), records]
+                records.add_all([location[0]], format_each = key.replace("%", "%%") + "=" + location[1], expand_directories = False)
+                env.pop(key)
+
     status_tools = []
     if stamp:
         # Stage status inputs below the configuration directory. Mapping a
@@ -2567,7 +2604,7 @@ def rustc_compile(
             tools = status_tools,
             outputs = action_outputs,
             env = env,
-            arguments = args.all,
+            arguments = location_args + args.all,
             mnemonic = mnemonic,
             progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
@@ -2581,7 +2618,7 @@ def rustc_compile(
                 tools = status_tools,
                 outputs = [build_metadata] + [x for x in [rustc_rmeta_output] if x],
                 env = env,
-                arguments = args_metadata.all,
+                arguments = location_args + args_metadata.all,
                 mnemonic = metadata_mnemonic,
                 progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
