@@ -208,6 +208,21 @@ clippy_aspect_config_test = make_clippy_aspect_unittest(
     },
 )
 
+def _clippy_aspect_bootstrapped_crate_uses_process_wrapper_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    action = _find_clippy_action(analysistest.target_under_test(env).actions)
+    asserts.true(
+        env,
+        "bootstrap_process_wrapper" not in action.argv[0],
+        "Expected Clippy to run through the full process wrapper, got: {}".format(action.argv[0]),
+    )
+    asserts.true(env, "--touch-file" in action.argv)
+    return analysistest.end(env)
+
+clippy_aspect_bootstrapped_crate_uses_process_wrapper_test = make_clippy_aspect_unittest(
+    _clippy_aspect_bootstrapped_crate_uses_process_wrapper_test_impl,
+)
+
 def clippy_test_suite(name):
     """Entry-point macro called from the BUILD file.
 
@@ -295,6 +310,11 @@ def clippy_test_suite(name):
         target_under_test = Label("//test/clippy:ok_binary_with_dep"),
     )
 
+    clippy_aspect_bootstrapped_crate_uses_process_wrapper_test(
+        name = "clippy_aspect_bootstrapped_crate_uses_process_wrapper_test",
+        target_under_test = Label("//util/process_wrapper"),
+    )
+
     native.test_suite(
         name = name,
         tests = [
@@ -312,5 +332,6 @@ def clippy_test_suite(name):
             ":clippy_aspect_global_config_test",
             ":clippy_aspect_per_crate_config_test",
             ":clippy_aspect_custom_crate_config_test",
+            ":clippy_aspect_bootstrapped_crate_uses_process_wrapper_test",
         ],
     )
