@@ -651,6 +651,11 @@ def _cargo_build_script_impl(ctx):
             prefix_map_args = ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
             cc_c_args = cc_c_args + prefix_map_args
             cc_cxx_args = cc_cxx_args + prefix_map_args
+        elif cc_toolchain.compiler == "clang-cl":
+            # clang-cl takes this GNU-style option only through `/clang:`.
+            prefix_map_args = ["/clang:-ffile-prefix-map=${pwd}=."]
+            cc_c_args = cc_c_args + prefix_map_args
+            cc_cxx_args = cc_cxx_args + prefix_map_args
         env["CFLAGS"] = " ".join(_pwd_flags(cc_c_args, vfs_overlays, runfiles_dir.path))
         env["CXXFLAGS"] = " ".join(_pwd_flags(cc_cxx_args, vfs_overlays, runfiles_dir.path))
         # It may be tempting to forward ARFLAGS, but cc-rs is opinionated enough
