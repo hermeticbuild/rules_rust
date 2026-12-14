@@ -202,6 +202,17 @@ def _rustdoc_test_runs_in_build_action_test_impl(ctx):
 
     return analysistest.end(env)
 
+def _assert_trailing_static_link_arg(env, action, name):
+    names = [name, name + ".pic"]
+    if [arg for arg in action.argv if arg.startswith("--target=") and "windows" in arg]:
+        # Windows keeps the library name.
+        found = [arg for arg in action.argv if arg in ["-Clink-arg=-l" + n for n in names] + ["-Clink-arg={}.lib".format(name)]]
+    else:
+        # Elsewhere the archive is passed by path, so a later `-Bdynamic` cannot turn it into a dylib lookup.
+        suffixes = tuple(["/lib{}.a".format(n) for n in names])
+        found = [arg for arg in action.argv if arg.startswith("-Clink-arg=") and arg.endswith(suffixes)]
+    asserts.true(env, found, "Expected {} to contain a trailing link arg for {}".format(action.argv, name))
+
 def _rustdoc_test_with_cc_link_flags_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
@@ -209,7 +220,7 @@ def _rustdoc_test_with_cc_link_flags_test_impl(ctx):
     action = _get_action_by_mnemonic(env, tut, "RustdocTest")
 
     assert_argv_contains_prefix(env, action, "-Lnative=")
-    assert_argv_contains(env, action, "-Clink-arg=-lcc_lib")
+    _assert_trailing_static_link_arg(env, action, "cc_lib")
 
     return analysistest.end(env)
 
@@ -228,11 +239,7 @@ def _rustdoc_test_uses_cc_library_native_lib_test_impl(ctx):
 
     action = _get_action_by_mnemonic(env, tut, "RustdocTest")
 
-    asserts.true(
-        env,
-        "-Clink-arg=-lrustdoc_cc_library" in action.argv or "-Clink-arg=-lrustdoc_cc_library.pic" in action.argv,
-        "Expected {} to contain a rustdoc_cc_library native link arg".format(action.argv),
-    )
+    _assert_trailing_static_link_arg(env, action, "rustdoc_cc_library")
 
     return analysistest.end(env)
 
