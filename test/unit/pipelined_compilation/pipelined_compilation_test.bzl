@@ -96,6 +96,37 @@ def _bin_test_impl(ctx):
 bin_test = analysistest.make(_bin_test_impl, config_settings = ENABLE_PIPELINING)
 second_lib_test = analysistest.make(_second_lib_test_impl, config_settings = ENABLE_PIPELINING)
 
+def _enable_pipelining_impl(_settings, _attr):
+    return ENABLE_PIPELINING
+
+_enable_pipelining = transition(
+    implementation = _enable_pipelining_impl,
+    inputs = [],
+    outputs = ENABLE_PIPELINING.keys(),
+)
+
+# Run the same graph as the analysis tests. The binary must link the full
+# first crate even though second compiled against its hollow rlib.
+def _pipelined_binary_test_impl(ctx):
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = executable, target_file = ctx.executable.binary, is_executable = True)
+    return [DefaultInfo(
+        executable = executable,
+        runfiles = ctx.attr.binary[DefaultInfo].default_runfiles,
+    )]
+
+_pipelined_binary_test = rule(
+    implementation = _pipelined_binary_test_impl,
+    attrs = {
+        "binary": attr.label(executable = True, cfg = "target", mandatory = True),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+    cfg = _enable_pipelining,
+    test = True,
+)
+
 _GUARDRAIL_ATTRS = {
     "expect_injected_allow_features": attr.bool(default = False),
     "expected_bootstrap": attr.string(default = ""),
@@ -194,6 +225,11 @@ def _pipelined_compilation_test():
         target_under_test = ":bin",
         target_compatible_with = _NO_WINDOWS,
     )
+    _pipelined_binary_test(
+        name = "pipelined_binary_test",
+        binary = "bin",
+        target_compatible_with = _NO_WINDOWS,
+    )
 
     guardrail_test(
         name = "guardrail_baseline_test",
@@ -269,6 +305,7 @@ def _pipelined_compilation_test():
     return [
         ":second_lib_test",
         ":bin_test",
+        ":pipelined_binary_test",
         ":guardrail_baseline_test",
         ":guardrail_user_env_optout_test",
         ":guardrail_user_flag_optout_test",
