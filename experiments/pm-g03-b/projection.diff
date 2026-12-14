@@ -1,0 +1,113 @@
+diff --git a/cargo/private/cargo_build_script.bzl b/cargo/private/cargo_build_script.bzl
+index 2788420..17cf5a6 100644
+--- a/cargo/private/cargo_build_script.bzl
++++ b/cargo/private/cargo_build_script.bzl
+@@ -487,8 +487,9 @@ def _cargo_build_script_impl(ctx):
+     toolchain = find_toolchain(ctx)
+     out_dir = ctx.actions.declare_directory(ctx.label.name + ".out_dir")
+     env_out = ctx.actions.declare_file(ctx.label.name + ".env")
+-    dep_env_out = ctx.actions.declare_file(ctx.label.name + ".depenv")
+-    bindings = ctx.actions.declare_file(ctx.label.name + ".depenv.bindings")
++    public_dep_env = ctx.actions.declare_file(ctx.label.name + ".depenv")
++    dep_env_out = ctx.actions.declare_file(ctx.label.name + ".depenv.raw")
++    bindings = ctx.actions.declare_file(ctx.label.name + ".depenv.raw.bindings")
+     flags_out = ctx.actions.declare_file(ctx.label.name + ".flags")
+     link_flags = ctx.actions.declare_file(ctx.label.name + ".linkflags")
+     link_search_paths = ctx.actions.declare_file(ctx.label.name + ".linksearchpaths")  # rustc-link-search, propagated from transitive dependencies
+@@ -806,11 +807,12 @@ def _cargo_build_script_impl(ctx):
+                         if binding:
+                             fail("Multiple producers of {}".format(dep_env_file))
+                         binding = cargo_record_inputs(dep_build_info)
+-            args.add_joined([dep_env_file] + binding, format_joined = "--input_dep_env_path=%s", join_with = "\n", expand_directories = False)
+-            build_script_inputs.extend([dep_env_file] + binding)
+-            directories.extend(binding[1:])
++            record = binding or [dep_env_file]
++            args.add_joined(record, format_joined = "--input_dep_env_path=%s", join_with = "\n", expand_directories = False)
++            build_script_inputs.extend(record)
++            directories.extend(record[2:])
+
+-    data = depset([bindings] + directories, transitive = script_data)
++    data = depset([dep_env_out, bindings] + directories, transitive = script_data)
+     args.add_all([f for f in data.to_list() if f.is_directory], format_each = "--binding-dir=%s", expand_directories = False)
+
+     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
+@@ -863,6 +865,18 @@ def _cargo_build_script_impl(ctx):
+         use_default_shell_env = use_default_shell_env,
+     )
+
++    files = [dep_env_out, bindings, out_dir] + [f for f in data.to_list() if f.is_directory]
++    project = ctx.actions.args()
++    project.add_joined(files, format_joined = "--project=%s", join_with = "\n", expand_directories = False)
++    project.add(public_dep_env)
++    ctx.actions.run(
++        executable = ctx.executable._cargo_build_script_runner,
++        arguments = [project],
++        inputs = files,
++        outputs = [public_dep_env],
++        mnemonic = "LegacyDepEnv",
++    )
++
+     return [
+         # Although this isn't used anywhere, without this, `bazel build`'ing
+         # the cargo_build_script label won't actually run the build script
+@@ -871,7 +885,7 @@ def _cargo_build_script_impl(ctx):
+         BuildInfo(
+             out_dir = out_dir,
+             rustc_env = env_out,
+-            dep_env = dep_env_out,
++            dep_env = public_dep_env,
+             flags = flags_out,
+             linker_flags = link_flags,
+             link_search_paths = link_search_paths,
+diff --git a/cargo/private/cargo_build_script_runner/bin.rs b/cargo/private/cargo_build_script_runner/bin.rs
+index e8ecf1d..7b3caa4 100644
+--- a/cargo/private/cargo_build_script_runner/bin.rs
++++ b/cargo/private/cargo_build_script_runner/bin.rs
+@@ -104,6 +104,18 @@ fn encode(outputs: &[BuildScriptOutput], roots: &[std::path::PathBuf]) -> Result
+ }
+
+ fn run_buildrs() -> Result<(), String> {
++    if let Some(spec) = env::args()
++        .nth(1)
++        .and_then(|s| s.strip_prefix("--project=").map(String::from))
++    {
++        let mut lines = cargo_records::read(&spec, "D")?.ok_or("missing private records")?;
++        for line in &mut lines {
++            if line.ends_with('\\') {
++                line.push('\\');
++            }
++        }
++        return write(env::args().nth(2).unwrap(), lines.join("\n")).map_err(|e| e.to_string());
++    }
+     // We use exec_root.join rather than std::fs::canonicalize, to avoid resolving symlinks, as
+     // some execution strategies and remote execution environments may use symlinks in ways which
+     // canonicalizing them may break them, e.g. by having input files be symlinks into a /cas
+diff --git a/rust/private/cargo_records.bzl b/rust/private/cargo_records.bzl
+index 64dcea6..cf7c4b6 100644
+--- a/rust/private/cargo_records.bzl
++++ b/rust/private/cargo_records.bzl
+@@ -4,7 +4,8 @@ def cargo_record_inputs(info):
+     if not info.dep_env or not info.out_dir:
+         return []
+     data = getattr(info, "build_script_data", depset()).to_list()
+-    for f in data:
+-        if f.path == info.dep_env.path + ".bindings" and f.owner == info.dep_env.owner:
+-            return [f, info.out_dir] + [d for d in data if d.is_directory]
++    owned = {f.path: f for f in data if f.owner == info.dep_env.owner}
++    raw = owned.get(info.dep_env.path + ".raw")
++    if raw and raw.path + ".bindings" in owned:
++        return [raw, owned[raw.path + ".bindings"], info.out_dir] + [d for d in data if d.is_directory]
+     return []
+diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+index ae759de..eb9f802 100644
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -1305,7 +1305,7 @@ def construct_arguments(
+     process_wrapper_flags = ctx.actions.args()
+
+     bindings = {
+-        info.rustc_env: cargo_record_inputs(info)
++        info.rustc_env: cargo_record_inputs(info)[1:]
+         for info in dep_info.transitive_build_infos.to_list()
+         if info.rustc_env in build_env_files
+     }
