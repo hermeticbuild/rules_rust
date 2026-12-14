@@ -9,7 +9,7 @@ proto_library(
     srcs = [
         "camel_case.proto",
     ],
-    strip_import_prefix = "/private/tests/camel_case",
+    strip_import_prefix = "/extensions/prost/private/tests/camel_case",
 )
 
 proto_library(

@@ -1,0 +1,46 @@
+load("@rules_proto//proto:defs.bzl", "proto_library")
+load("@rules_rust//extensions/prost:defs.bzl", "rust_prost_library", "rust_prost_toolchain")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load(":prost_without_rustfmt_test.bzl", "prost_without_rustfmt_test")
+
+rust_library(
+    name = "prost_runtime",
+    srcs = ["runtime.rs"],
+    edition = "2021",
+)
+
+rust_binary(
+    name = "protoc_gen_prost",
+    srcs = ["plugin.rs"],
+    edition = "2021",
+)
+
+rust_prost_toolchain(
+    name = "prost_toolchain_impl",
+    prost_plugin = ":protoc_gen_prost",
+    prost_runtime = ":prost_runtime",
+    prost_types = ":prost_runtime",
+    tonic_plugin_flag = "",
+)
+
+toolchain(
+    name = "prost_toolchain",
+    toolchain = ":prost_toolchain_impl",
+    toolchain_type = "@rules_rust//extensions/prost:toolchain_type",
+)
+
+proto_library(
+    name = "greeting_proto",
+    srcs = ["greeting.proto"],
+)
+
+rust_prost_library(
+    name = "greeting_rs_proto",
+    proto = ":greeting_proto",
+    tags = ["manual"],
+)
+
+prost_without_rustfmt_test(
+    name = "prost_without_rustfmt_test",
+    target_under_test = ":greeting_rs_proto",
+)

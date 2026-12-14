@@ -384,7 +384,7 @@ rust_prost_aspect = aspect(
         TOOLCHAIN_TYPE,
     ] + use_cc_toolchain(mandatory = False) + [
         "@rules_rust//rust:toolchain_type",
-        "@rules_rust//rust/rustfmt:toolchain_type",
+        config_common.toolchain_type("@rules_rust//rust/rustfmt:toolchain_type", mandatory = False),
     ],
 )
 

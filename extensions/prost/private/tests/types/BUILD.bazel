@@ -9,7 +9,7 @@ proto_library(
     srcs = [
         "types.proto",
     ],
-    strip_import_prefix = "/private/tests",
+    strip_import_prefix = "/extensions/prost/private/tests",
 )
 
 rust_prost_library(
