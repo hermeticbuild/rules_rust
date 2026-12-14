@@ -7,6 +7,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:defs.bzl", "rust_binary", "rust_library", "rust_library_group", "rust_proc_macro", "rust_test")
 load(
     "//test/unit:common.bzl",
@@ -244,6 +245,40 @@ def _distributed_thin_lto_cc_binary(ctx):
 _distributed_thin_lto_cc_binary_test = analysistest.make(
     _distributed_thin_lto_cc_binary,
     config_settings = _RULE_FEATURE_THIN_LTO_CONFIG_SETTINGS,
+)
+
+def _distributed_thin_lto_build_script_link(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    actions_by_mnemonic = _assert_distributed_thin_lto_link(env, target)
+
+    # Native libraries from build scripts are bundled only into the rlib, not the LTO object.
+    link_inputs = [file.basename for file in actions_by_mnemonic["CppLink"].inputs.to_list()]
+    asserts.true(env, any([
+        name.startswith("libdistributed_lib-") and name.endswith(".bundled.a")
+        for name in link_inputs
+    ]))
+
+    return analysistest.end(env)
+
+_distributed_thin_lto_build_script_link_test = analysistest.make(
+    _distributed_thin_lto_build_script_link,
+    config_settings = _DISTRIBUTED_THIN_LTO_CONFIG_SETTINGS,
+)
+
+def _distributed_thin_lto_build_script_cflags(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    action = [action for action in target.actions if action.mnemonic == "CargoBuildScriptRun"][0]
+
+    for key in ["CFLAGS", "CXXFLAGS"]:
+        asserts.true(env, "-flto" not in action.env[key], "{} must not request LTO: {}".format(key, action.env[key]))
+
+    return analysistest.end(env)
+
+_distributed_thin_lto_build_script_cflags_test = analysistest.make(
+    _distributed_thin_lto_build_script_cflags,
+    config_settings = _DISTRIBUTED_THIN_LTO_CONFIG_SETTINGS,
 )
 
 def _distributed_thin_lto_shared_backends(ctx):
@@ -525,6 +560,38 @@ def lto_test_suite(name):
         tags = ["manual"],
     )
 
+    write_file(
+        name = "build_script_src",
+        out = "build.rs",
+        content = [
+            "fn main() {}",
+            "",
+        ],
+    )
+
+    cargo_build_script(
+        name = "distributed_build_script",
+        srcs = [":build.rs"],
+        edition = "2021",
+        tags = ["manual"],
+    )
+
+    rust_library(
+        name = "distributed_build_script_lib",
+        srcs = [":lib.rs"],
+        crate_name = "distributed_lib",
+        edition = "2021",
+        deps = [":distributed_build_script"],
+        tags = ["manual"],
+    )
+
+    cc_binary(
+        name = "distributed_build_script_cc_bin",
+        srcs = [":main.cc"],
+        deps = [":distributed_build_script_lib"],
+        tags = ["manual"],
+    )
+
     cc_library(
         name = "distributed_cc_lib",
         deps = [":distributed_lib"],
@@ -611,6 +678,16 @@ def lto_test_suite(name):
         target_under_test = ":distributed_cc_bin",
     )
 
+    _distributed_thin_lto_build_script_link_test(
+        name = "distributed_thin_lto_build_script_link_test",
+        target_under_test = ":distributed_build_script_cc_bin",
+    )
+
+    _distributed_thin_lto_build_script_cflags_test(
+        name = "distributed_thin_lto_build_script_cflags_test",
+        target_under_test = ":distributed_build_script",
+    )
+
     _distributed_thin_lto_shared_backends_test(
         name = "distributed_thin_lto_shared_backends_test",
         target_under_test = ":distributed_cc_static_test",
@@ -674,6 +751,8 @@ def lto_test_suite(name):
             ":distributed_thin_lto_binary_test",
             ":distributed_thin_lto_global_allocator_test",
             ":distributed_thin_lto_cc_binary_test",
+            ":distributed_thin_lto_build_script_link_test",
+            ":distributed_thin_lto_build_script_cflags_test",
             ":distributed_thin_lto_shared_backends_test",
             ":distributed_thin_lto_rust_test_shared_backends_test",
             ":distributed_thin_lto_all_shared_backends_test",
