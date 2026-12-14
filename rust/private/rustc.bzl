@@ -29,6 +29,7 @@ load("@rules_cc//cc/common:cc_debug_helper.bzl", "create_debug_packager_actions"
 load("@rules_cc//cc/common:cc_helper.bzl", "cc_helper", "linker_mode")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:debug_package_info.bzl", "DebugPackageInfo")
+load("@rust_cc_compat//:fdo.bzl", "get_fdo_variables_and_inputs")
 load(":common.bzl", "rust_common")
 load(":lto.bzl", "construct_lto_arguments")
 load(
@@ -1086,14 +1087,46 @@ def _will_emit_object_file(emit):
             return True
     return False
 
-def _supports_distributed_thin_lto(ctx, toolchain, crate_info):
-    """Whether `crate_info` can participate in distributed ThinLTO."""
+def _supports_llvm_codegen(ctx, toolchain, crate_info):
+    """Whether this crate can participate in distributed ThinLTO or IR profiling."""
     return (
         crate_info.type in ("bin", "lib", "rlib") and
         toolchain.target_arch not in ("wasm32", "wasm64") and
         not toolchain._bootstrapping and
         not is_no_std(ctx, toolchain, crate_info.is_test)
     )
+
+def _fdo_flags(ctx, cc_toolchain, features, rust_toolchain, crate_type, use_cc_common_link):
+    if not any([
+        cc_common.is_enabled(feature_configuration = features, feature_name = name)
+        for name in ("fdo_instrument", "fdo_optimize")
+    ]):
+        return [], []
+    check = rust_toolchain._fdo_version_check
+    if check == None or "clang" not in cc_toolchain.compiler:
+        fail("{}: Rust FDO requires Clang on a Linux or macOS executor".format(ctx.label))
+    if crate_type == "bin" and not use_cc_common_link:
+        fail("{}: Rust FDO requires --@rules_rust//rust/settings:experimental_use_cc_common_link".format(ctx.label))
+    if ctx.configuration.coverage_enabled or any([
+        cc_common.is_enabled(feature_configuration = features, feature_name = name)
+        for name in ("cs_fdo_instrument", "cs_fdo_optimize")
+    ]):
+        fail("{}: Rust FDO does not support coverage or context-sensitive profiling".format(ctx.label))
+
+    variables, inputs = get_fdo_variables_and_inputs(
+        cc_toolchain = cc_toolchain,
+        fdo_context = cc_toolchain._fdo_context,
+        feature_configuration = features,
+        cpp_configuration = cc_toolchain._cpp_configuration,
+    )
+    if variables.get("fdo_instrument_path"):
+        return ["-Cprofile-generate=" + variables["fdo_instrument_path"]], [check]
+
+    # The helper can also return auxiliary inputs unrelated to IR profiling.
+    for profile in inputs.to_list():
+        if profile.path == variables.get("fdo_profile_path"):
+            return [("-Cprofile-use=%s", profile)], [check, profile]
+    fail("{}: Rust FDO requires --fdo_instrument or an indexed LLVM profile".format(ctx.label))
 
 def _remove_codegen_units(flag):
     return None if flag.startswith("-Ccodegen-units") else flag
@@ -2173,15 +2206,23 @@ def rustc_compile(
     if crate_info.type in ["bin", "cdylib"] and dep_info.transitive_noncrates.to_list():
         # One or more of the transitive deps is a cc_library / cc_import
         extra_unsupported_features = []
+    llvm_codegen = _supports_llvm_codegen(ctx, rust_toolchain, crate_info)
+    allow_fdo = (
+        llvm_codegen and
+        get_fdo_variables_and_inputs != None and
+        not is_exec_configuration(ctx) and
+        rust_toolchain.target_os in ("linux", "darwin", "macos")
+    )
     cc_toolchain, feature_configuration = find_cc_toolchain(
         ctx,
         extra_unsupported_features,
+        allow_fdo = allow_fdo,
     )
     if not cc_toolchain or not _are_linkstamps_supported(feature_configuration = feature_configuration):
         linkstamps = depset([])
 
     distributed_thin_lto = (
-        _supports_distributed_thin_lto(ctx, rust_toolchain, crate_info) and
+        llvm_codegen and
         feature_configuration != None and
         cc_common.is_enabled(
             feature_configuration = feature_configuration,
@@ -2254,6 +2295,13 @@ def rustc_compile(
         runtime_libs = runtime_libs,
     )
 
+    # rustc hashes profile flags. The hollow and full rlibs must agree even
+    # though the metadata action does not generate machine code.
+    if allow_fdo and cc_toolchain:
+        fdo_flags, fdo_inputs = _fdo_flags(ctx, cc_toolchain, feature_configuration, rust_toolchain, crate_info.type, use_cc_common_link)
+        rust_flags = rust_flags + fdo_flags
+        if fdo_inputs:
+            compile_inputs = depset(fdo_inputs, transitive = [compile_inputs])
     compile_inputs_metadata = compile_inputs
 
     # Metadata is emitted by a separate -Zno-codegen action. The full action
