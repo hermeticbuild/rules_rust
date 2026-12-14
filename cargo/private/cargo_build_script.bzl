@@ -13,6 +13,7 @@ load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
 # buildifier: disable=bzl-visibility
 load(
     "//rust/private:rustc.bzl",
+    "apple_deployment_target_env",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
     "get_linker_and_args",
@@ -642,9 +643,7 @@ def _cargo_build_script_impl(ctx):
             env["ARFLAGS"] = ""
             toolchain_tools.append(ctx.attr._llvm_ar[DefaultInfo].files)
 
-        # Populate CFLAGS and CXXFLAGS that cc-rs relies on when building from source, in particular
-        # to determine the deployment target when building for apple platforms (`macosx-version-min`
-        # for example, itself derived from the `macos_minimum_os` Bazel argument).
+        # Populate CFLAGS and CXXFLAGS that cc-rs relies on when building from source.
         if toolchain.target_abi != "msvc":
             # gcc forwards only the `-fdebug-prefix-map` spelling to a separate
             # `as`, so without it `.S` sources keep an absolute `DW_AT_comp_dir`.
@@ -653,6 +652,16 @@ def _cargo_build_script_impl(ctx):
             cc_cxx_args = cc_cxx_args + prefix_map_args
         env["CFLAGS"] = " ".join(_pwd_flags(cc_c_args, vfs_overlays, runfiles_dir.path))
         env["CXXFLAGS"] = " ".join(_pwd_flags(cc_cxx_args, vfs_overlays, runfiles_dir.path))
+
+        # cc-rs reads the Apple deployment target from `MACOSX_DEPLOYMENT_TARGET`
+        # and its per-OS siblings, not from `CFLAGS`, so mirror the one the
+        # cc_toolchain encodes in its compile args. A value from `--action_env`
+        # is kept; the toolchain's `env` and `build_script_env` are applied below
+        # and override this one. An inherited `--action_env=VAR` is overridden.
+        for key, value in apple_deployment_target_env(cc_c_args).items():
+            if not (use_default_shell_env and key in ctx.configuration.default_shell_env):
+                env[key] = value
+
         # It may be tempting to forward ARFLAGS, but cc-rs is opinionated enough
         # that doing so is more likely to hurt than help. If you need to change
         # ARFLAGS, make changes to cc-rs.
