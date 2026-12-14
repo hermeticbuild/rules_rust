@@ -42,6 +42,15 @@ use_repo(osx, "macos_sdk")
 
 bazel_dep(name = "rules_rs", version = "0.2.3")
 
+TOOL_PLATFORMS = [
+    "aarch64-apple-darwin",
+    "aarch64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+]
+
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
     name = "rules_rust_vscode",
@@ -49,16 +58,18 @@ crate.from_cargo(
     cargo_toml = "@rules_rs//tools/rust_analyzer:Cargo.toml",
     incompatible_no_root_alias_targets = True,
     incompatible_no_root_crate_data = True,
-    platform_triples = [
-        "aarch64-apple-darwin",
-        "aarch64-pc-windows-msvc",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "x86_64-unknown-linux-gnu",
-    ],
+    platform_triples = TOOL_PLATFORMS,
 )
-use_repo(crate, rrra = "rules_rust_vscode")
+crate.from_cargo(
+    name = "source_normalizer_deps",
+    cargo_lock = "//util/source_normalizer:Cargo.lock",
+    cargo_toml = "//util/source_normalizer:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = TOOL_PLATFORMS,
+    use_legacy_rules_rust_platforms = True,
+)
+use_repo(crate, "source_normalizer_deps", rrra = "rules_rust_vscode")
 
 internal_deps = use_extension("//rust/private:internal_extensions.bzl", "i")
 use_repo(

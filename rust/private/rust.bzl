@@ -1106,6 +1106,9 @@ _RUST_TEST_ATTRS = {
     ),
 } | _COVERAGE_ATTRS | _EXPERIMENTAL_USE_CC_COMMON_LINK_ATTRS
 
+def _source_normalizer(normalize_sources):
+    return Label("//util/source_normalizer") if normalize_sources else None
+
 rust_library = rule(
     implementation = _rust_library_impl,
     # cc_shared_library's graph aspect only visits advertised providers.
@@ -1121,8 +1124,21 @@ rust_library = rule(
                 crates will instead use the `.rlib` file.
             """),
         ),
+        "normalize_sources": attr.bool(
+            doc = dedent("""\
+                Replace ordinary comments and test-only items with spaces before compiling.
+                Defaults to the `//rust/settings:normalize_sources` flag (off) in the main
+                repository and False in external repositories. See
+                [source normalization](https://github.com/hermeticbuild/rules_rust/blob/main/util/source_normalizer/README.md).
+            """),
+        ),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+        "_source_normalizer": attr.label(
+            default = _source_normalizer,
+            cfg = "exec",
+            executable = True,
         ),
     },
     fragments = ["cpp"],

@@ -102,6 +102,18 @@ def third_party_dir():
         build_setting_default = str(Label("//third_party/rust")),
     )
 
+# buildifier: disable=unnamed-macro
+def normalize_sources():
+    """Normalize production sources for first-party rust_library targets by default."""
+    bool_flag(
+        name = "normalize_sources",
+        build_setting_default = False,
+    )
+    native.config_setting(
+        name = "normalize_sources_enabled",
+        flag_values = {":normalize_sources": "true"},
+    )
+
 def pipelined_compilation():
     """When set, this flag enables pipelined compilation for `rlib -> rlib` dependencies.
 
