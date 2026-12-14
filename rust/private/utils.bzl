@@ -32,8 +32,6 @@ load(
 UNSUPPORTED_FEATURES = [
     "module_maps",
     "use_header_modules",
-    "fdo_instrument",
-    "fdo_optimize",
     # This feature is unsupported by definition. The authors of C++ toolchain
     # configuration can place any linker flags that should not be applied when
     # linking Rust targets in a feature with this name.
@@ -71,12 +69,13 @@ def find_toolchain(ctx):
 # A global kill switch to test without a cc toolchain present.
 _FORCE_DISABLE_CC_TOOLCHAIN = False
 
-def find_cc_toolchain(ctx, extra_unsupported_features = []):
+def find_cc_toolchain(ctx, extra_unsupported_features = [], *, allow_fdo = False):
     """Extracts a CcToolchain from the current target's context
 
     Args:
         ctx (ctx): The current target's rule context object
         extra_unsupported_features (sequence of str): Extra features to disable
+        allow_fdo (bool): Allow native profiling features for Rust code generation and linking.
 
     Returns:
         tuple: A tuple of (CcToolchain, FeatureConfiguration)
@@ -93,7 +92,7 @@ def find_cc_toolchain(ctx, extra_unsupported_features = []):
         cc_toolchain = cc_toolchain,
         requested_features = ctx.features,
         unsupported_features = UNSUPPORTED_FEATURES + ctx.disabled_features +
-                               extra_unsupported_features,
+                               extra_unsupported_features + ([] if allow_fdo else ["fdo_instrument", "fdo_optimize"]),
     )
     return cc_toolchain, feature_configuration
 
