@@ -265,7 +265,7 @@ def experimental_use_coverage_metadata_files():
     )
 
 def transitive_srcs_in_inputs():
-    """A flag to add the sources of all transitive non-proc-macro dependencies to rustc's inputs.
+    """A flag to add the sources of transitive non-proc-macro dependencies that export macros to rustc's inputs.
 
     rustc reads a dependency's source when `format_args!` expands inside one of its
     `macro_rules!` macros, and the spans it builds reach the crate's SVH. Without the sources
