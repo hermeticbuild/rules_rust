@@ -13,7 +13,6 @@ load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
 # buildifier: disable=bzl-visibility
 load(
     "//rust/private:rustc.bzl",
-    "CargoDepEnvOrigin",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
     "get_linker_and_args",
@@ -666,12 +665,12 @@ def _cargo_build_script_impl(ctx):
 
     # Inform build scripts of rustc flags
     # https://github.com/rust-lang/cargo/issues/9600
-    encoded_tail = "\\x1f" + "\\x1f".join([
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\\x1f".join([
+        # Allow build scripts to locate the generated sysroot
+        "--sysroot=${{pwd}}/{}".format(toolchain.sysroot),
         # Keep build scripts from baking the exec root into their output
         "--remap-path-prefix=${pwd}=.",
     ] + ctx.attr.rustc_flags)
-    encoded_rustflags = "--sysroot=${pwd}/" + toolchain.sysroot + encoded_tail
-    env["CARGO_ENCODED_RUSTFLAGS"] = encoded_rustflags
 
     for f in ctx.attr.crate_features:
         env["CARGO_FEATURE_" + f.upper().replace("-", "_")] = "1"
@@ -733,26 +732,6 @@ def _cargo_build_script_impl(ctx):
     # for details.
     args = ctx.actions.args()
 
-    # G0.2. Bind defaults only after user/toolchain overrides have been merged.
-    # These are observed by the runner before the script changes directory.
-    if env.get("RUSTC") == toolchain.rustc.path:
-        env.pop("RUSTC")
-        args.add(toolchain.rustc, format = "--set_env=RUSTC=%s")
-    if env.get("CARGO_MANIFEST_DIR") == manifest_dir:
-        env.pop("CARGO_MANIFEST_DIR")
-        args.add_all([runfiles_dir], format_each = "--set_env=CARGO_MANIFEST_DIR=%s/" + _CARGO_MANIFEST_DIR, expand_directories = False)
-    if env.get("CARGO_ENCODED_RUSTFLAGS") == encoded_rustflags:
-        env.pop("CARGO_ENCODED_RUSTFLAGS")
-        args.add_all(
-            [toolchain.sysroot_anchor],
-            map_each = _get_dirname,
-            format_each = "--set_env=CARGO_ENCODED_RUSTFLAGS=--sysroot=${pwd}/%s" + encoded_tail.replace("%", "%%"),
-        )
-    for name, tool in [("RUSTDOC", toolchain.rust_doc), ("CARGO", cargo.cargo)]:
-        if tool and env.get(name) == "${pwd}/" + tool.path:
-            env.pop(name)
-            args.add(tool, format = "--set_env=" + name + "=${pwd}/%s")
-
     # Query this configuration, not the build-script executable or an assumed
     # consumer crate type. Executable rustc_flags may reference compile-only data.
     if toolchain._toolchain_generated_sysroot:
@@ -798,11 +777,8 @@ def _cargo_build_script_impl(ctx):
             dep_env_file = dep[rust_common.dep_info].dep_env
             args.add(dep_env_file, format = "--input_dep_env_path=%s")
             build_script_inputs.append(dep_env_file)
-            if CargoDepEnvOrigin in dep and dep[CargoDepEnvOrigin].file == dep_env_file:
-                args.add_all([dep[CargoDepEnvOrigin].directory], format_each = "--input_dep_env_out_dir=%s", expand_directories = False)
             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
-                if dep_build_info.out_dir:
-                    build_script_inputs.append(dep_build_info.out_dir)
+                build_script_inputs.append(dep_build_info.out_dir)
 
     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
         build_script_inputs.append(dep_build_info.out_dir)
@@ -858,7 +834,6 @@ def _cargo_build_script_impl(ctx):
         # the cargo_build_script label won't actually run the build script
         # since bazel is lazy.
         DefaultInfo(files = depset([out_dir])),
-        CargoDepEnvOrigin(file = dep_env_out, directory = out_dir),
         BuildInfo(
             out_dir = out_dir,
             rustc_env = env_out,

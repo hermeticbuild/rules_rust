@@ -76,7 +76,7 @@ impl BuildScriptOutput {
                     BuildScriptOutput::LinkSearch(value) => (
                         "rustc-link-search",
                         value,
-                        Self::redact_paths(value, exec_root, out_dir),
+                        Self::redact_flags(value, exec_root, out_dir),
                     ),
                     BuildScriptOutput::Env(value) => (
                         "rustc-env",
@@ -296,7 +296,6 @@ impl BuildScriptOutput {
         outputs: &[BuildScriptOutput],
         crate_links: &str,
         exec_root: &str,
-        out_dir: &str,
     ) -> String {
         let prefix = format!("DEP_{}_", crate_links.replace('-', "_").to_uppercase());
         outputs
@@ -306,7 +305,14 @@ impl BuildScriptOutput {
                     Some(format!(
                         "{}{}",
                         prefix,
-                        Self::escape_for_serializing(Self::redact_paths(env, exec_root, out_dir))
+                        // Do NOT redact the producer's out_dir to the generic
+                        // `${out_dir}` token here: DEP_* env vars are consumed
+                        // by *downstream* crates' build scripts, whose runner
+                        // only substitutes `${pwd}` and whose own out_dir
+                        // points to a different directory, so the token would
+                        // resolve incorrectly (or not at all). Only the exec
+                        // root is safe to substitute.
+                        Self::escape_for_serializing(Self::redact_exec_root(env, exec_root))
                     ))
                 } else {
                     None
@@ -347,19 +353,19 @@ impl BuildScriptOutput {
         }
 
         CompileAndLinkFlags {
-            compile_flags: Self::redact_paths(&compile_flags.join("\n"), exec_root, out_dir),
-            link_flags: Self::redact_paths(&link_flags.join("\n"), exec_root, out_dir),
-            link_search_paths: Self::redact_paths(
+            compile_flags: compile_flags.join("\n"),
+            link_flags: Self::redact_flags(&link_flags.join("\n"), exec_root, out_dir),
+            link_search_paths: Self::redact_flags(
                 &link_search_paths.join("\n"),
                 exec_root,
                 out_dir,
             ),
-            cdylib_link_flags: Self::redact_paths(
+            cdylib_link_flags: Self::redact_flags(
                 &cdylib_link_flags.join("\n"),
                 exec_root,
                 out_dir,
             ),
-            bin_link_flags: Self::redact_paths(&bin_link_flags.join("\n"), exec_root, out_dir),
+            bin_link_flags: Self::redact_flags(&bin_link_flags.join("\n"), exec_root, out_dir),
         }
     }
 
@@ -381,13 +387,30 @@ impl BuildScriptOutput {
             .replace(&format!("{exec_root}="), "${pwd}=")
     }
 
-    /// Bind `out_dir` at the consuming action using the record file's owner.
+    /// Redact for env vars: uses the generic `${out_dir}` token, resolved
+    /// by `process_wrapper`'s `--out-dir` flag. Safe because env files are
+    /// only consumed by the target that directly owns the build script.
     fn redact_paths(value: &str, exec_root: &str, out_dir: &str) -> String {
         let with_pwd = Self::redact_exec_root(value, exec_root);
         if out_dir.is_empty() {
             with_pwd
         } else {
             with_pwd.replace(out_dir, "${out_dir}")
+        }
+    }
+
+    /// Redact for flags (link flags, link search paths): uses the full
+    /// `out_dir` relative path as the substitution key so each build
+    /// script gets a unique token. This avoids collisions when flag files
+    /// are consumed transitively by a target whose `--out-dir` points to
+    /// a different build script. The corresponding `--subst` entries are
+    /// added on the Starlark side for every transitive build info.
+    fn redact_flags(value: &str, exec_root: &str, out_dir: &str) -> String {
+        let with_pwd = Self::redact_exec_root(value, exec_root);
+        if out_dir.is_empty() {
+            with_pwd
+        } else {
+            with_pwd.replace(out_dir, &format!("${{{out_dir}}}"))
         }
     }
 
@@ -448,7 +471,7 @@ mod tests {
             BuildScriptOutput::Env("no_trailing_newline=true".to_owned())
         );
         assert_eq!(
-            BuildScriptOutput::outputs_to_dep_env(&result, "ssh2", "/some/absolute/path", ""),
+            BuildScriptOutput::outputs_to_dep_env(&result, "ssh2", "/some/absolute/path"),
             "DEP_SSH2_VERSION=123\nDEP_SSH2_VERSION_NUMBER=1010107f\nDEP_SSH2_INCLUDE_PATH=${pwd}/include".to_owned()
         );
         assert_eq!(
@@ -664,8 +687,14 @@ cargo::rustc-env=BAR=/abs/exec_root/elsewhere/file.rs
         );
     }
 
+    /// Verify that `DEP_*` values referencing the producer's `out_dir` keep
+    /// the real path (with only the exec root substituted). Dep env files are
+    /// consumed by *downstream* crates' build scripts, whose runner only
+    /// substitutes `${pwd}` and whose own `out_dir` points to a different
+    /// directory, so a `${out_dir}` token would be left unresolved (e.g.
+    /// libssh2-sys failing to find `zlib.h` from libz-sys's `DEP_Z_INCLUDE`).
     #[test]
-    fn dep_env_uses_the_producers_out_dir_token() {
+    fn out_dir_in_dep_env_value_is_not_redacted_to_substitution_token() {
         let buff = Cursor::new(
             "
 cargo::include=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/include
@@ -674,18 +703,17 @@ cargo::include=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/include
         let reader = BufReader::new(buff);
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(
-            BuildScriptOutput::outputs_to_dep_env(
-                &result,
-                "z",
-                "/abs/exec_root",
-                "bazel-out/cfg/bin/pkg/_bs.out_dir"
-            ),
-            "DEP_Z_INCLUDE=${pwd}/${out_dir}/include"
+            BuildScriptOutput::outputs_to_dep_env(&result, "z", "/abs/exec_root"),
+            "DEP_Z_INCLUDE=${pwd}/bazel-out/cfg/bin/pkg/_bs.out_dir/include"
         );
     }
 
+    /// Link search paths use the full `out_dir` path as the substitution
+    /// key so each build script gets a unique token. This avoids
+    /// collisions when the flag file is consumed transitively by a target
+    /// whose `--out-dir` points to a different build script.
     #[test]
-    fn out_dir_in_flags_is_bound_per_file() {
+    fn out_dir_in_flags_uses_full_path_as_substitution_key() {
         let buff = Cursor::new(
             "
 cargo::rustc-link-search=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir
@@ -703,7 +731,8 @@ cargo::rustc-link-search=/abs/exec_root/other/path
             CompileAndLinkFlags {
                 compile_flags: "".to_owned(),
                 link_flags: "".to_owned(),
-                link_search_paths: "-L${pwd}/${out_dir}\n-L${pwd}/other/path".to_owned(),
+                link_search_paths:
+                    "-L${pwd}/${bazel-out/cfg/bin/pkg/_bs.out_dir}\n-L${pwd}/other/path".to_owned(),
                 cdylib_link_flags: "".to_owned(),
                 bin_link_flags: "".to_owned(),
             }

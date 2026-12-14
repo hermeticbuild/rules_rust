@@ -70,8 +70,6 @@ RUST_LINK_CC_FEATURE = "rules_rust_link_cc"
 
 BuildInfo = _BuildInfo
 
-CargoDepEnvOrigin = provider(fields = ["file", "directory"])
-
 AliasableDepInfo = provider(
     doc = "A provider mapping an alias name to a Crate's information.",
     fields = {
@@ -1376,18 +1374,28 @@ def construct_arguments(
             expand_directories = False,
         )
 
-    # Resolve each selected file's own directory while its producer is known.
-    # No string keys, including short paths shared by configured copies.
-    selected = {f: True for f in build_flags_files.to_list()}
-    if bin_link_flags:
-        selected[bin_link_flags] = True
-    for info in dep_info.transitive_build_infos.to_list():
-        if info.out_dir:
-            for field in ["flags", "linker_flags", "link_search_paths", "cdylib_link_flags", "bin_link_flags"]:
-                file = getattr(info, field, None)
-                if file in selected:
-                    process_wrapper_flags.add("--arg-file-out-dir")
-                    process_wrapper_flags.add_all([file, info.out_dir], expand_directories = False)
+    # Build-script flag files (link search paths, link flags) embed the
+    # build script's `out_dir` as a `${<path>}` substitution token, using
+    # the full analysis-time path as the key so each build script gets a
+    # unique token. Add a `--subst` entry for every direct and transitive
+    # build script `out_dir` so `process_wrapper` can resolve each token.
+    # Routing through `File`-typed `Args` entries lets Bazel path mapping
+    # rewrite the value at execution time.
+    for dep_build_info in dep_info.transitive_build_infos.to_list():
+        if dep_build_info.out_dir:
+            process_wrapper_flags.add_all(
+                [dep_build_info.out_dir],
+                before_each = "--subst",
+                format_each = dep_build_info.out_dir.path + "=%s",
+                expand_directories = False,
+            )
+    if out_dir != None:
+        process_wrapper_flags.add_all(
+            [out_dir],
+            before_each = "--subst",
+            format_each = out_dir.path + "=%s",
+            expand_directories = False,
+        )
 
     # Arguments for launching the tool from the process wrapper. Add the tool as
     # a `File` so Bazel's path mapping can rewrite the location.
@@ -2816,13 +2824,6 @@ def rustc_compile(
         providers.extend([rust_common.test_crate_info(crate = crate_info), dep_info])
     else:
         providers.extend([crate_info, dep_info])
-
-    # G0.2 follow-up. Only the writer certifies its serialization.
-    if dep_info.dep_env:
-        for dep in getattr(attr, "deps", []):
-            if CargoDepEnvOrigin in dep and dep[CargoDepEnvOrigin].file == dep_info.dep_env:
-                providers.append(dep[CargoDepEnvOrigin])
-                break
 
     use_pic = should_use_pic(
         cc_toolchain = cc_toolchain,
