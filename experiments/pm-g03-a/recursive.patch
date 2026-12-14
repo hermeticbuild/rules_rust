@@ -1,0 +1,37 @@
+diff --git a/rust/private/utils.bzl b/rust/private/utils.bzl
+index 4accc74..b6c2182 100644
+--- a/rust/private/utils.bzl
++++ b/rust/private/utils.bzl
+@@ -222,7 +222,9 @@ def determine_output_hash(crate_root, label):
+     """
+
+     # Take the absolute value of hash() since it could be negative.
+-    h = abs(hash(crate_root.path) + hash(repr(label)))
++    # Keep ordinary sources (including external paths) byte-for-byte unchanged.
++    path = crate_root.path if crate_root.is_source else crate_root.short_path
++    h = abs(hash(path) + hash(repr(label)))
+     return repr(h)
+
+ def get_preferred_artifact(library_to_link, use_pic):
+diff --git a/rust/private/rust.bzl b/rust/private/rust.bzl
+index fd581ee..5b01ad4 100644
+--- a/rust/private/rust.bzl
++++ b/rust/private/rust.bzl
+@@ -216,6 +216,17 @@ def _rust_library_common(ctx, crate_type):
+         output_hash = None
+     else:
+         output_hash = determine_output_hash(crate_root, ctx.label)
++        if not crate_root.is_source:
++            # G0.3 fixture projection. A dependency's generated filename carries
++            # the recursive key. The source-only path stays unchanged.
++            children = [dep[CrateInfo] for dep in deps + proc_macro_deps if CrateInfo in dep]
++            aliases = {k[CrateInfo].owner: v for k, v in ctx.attr.aliases.items() if CrateInfo in k}
++            edges = sorted([
++                (aliases.get(c.owner, c.name), c.type, c.output.short_path)
++                for c in children
++            ])
++            unit = [output_hash, ctx.attr.edition, ctx.attr.crate_features, ctx.attr.rustc_flags, ctx.attr.rustc_env, edges]
++            output_hash = repr(abs(hash(repr(unit))))
+
+     rust_lib_name = determine_lib_name(
+         crate_name,
