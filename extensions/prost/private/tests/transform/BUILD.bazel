@@ -17,7 +17,7 @@ proto_library(
     data = [
         ":transform",
     ],
-    strip_import_prefix = "/private/tests/transform",
+    strip_import_prefix = "/extensions/prost/private/tests/transform",
     deps = [
         "//extensions/prost/private/tests/transform/b:b_proto",
         "//extensions/prost/private/tests/types:types_proto",

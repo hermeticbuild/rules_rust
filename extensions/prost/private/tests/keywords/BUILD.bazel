@@ -9,7 +9,7 @@ proto_library(
     srcs = [
         "imported_keyword.proto",
     ],
-    strip_import_prefix = "/private/tests/keywords",
+    strip_import_prefix = "/extensions/prost/private/tests/keywords",
 )
 
 proto_library(
@@ -17,7 +17,7 @@ proto_library(
     srcs = [
         "mod_named_mod.proto",
     ],
-    strip_import_prefix = "/private/tests/keywords",
+    strip_import_prefix = "/extensions/prost/private/tests/keywords",
     deps = [
         ":imported_keyword_proto",
     ],
