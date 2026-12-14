@@ -1,0 +1,27 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load(":both.bzl", "two_status_files")
+
+rust_library(
+    name = "stamped_lib",
+    srcs = ["stamped_lib.rs"],
+    edition = "2021",
+    rustc_env = {"VALUE": "{STABLE_AUDIT} {AUDIT}"},
+    stamp = 1,
+)
+
+rust_binary(
+    name = "stamped",
+    srcs = ["stamped.rs"],
+    edition = "2021",
+    rustc_env = {"VALUE": "{STABLE_AUDIT} {AUDIT}"},
+    stamp = 1,
+    deps = [":stamped_lib"],
+)
+
+rust_library(
+    name = "plain",
+    srcs = ["plain.rs"],
+    edition = "2021",
+)
+
+two_status_files(name = "both")

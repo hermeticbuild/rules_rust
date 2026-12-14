@@ -1,0 +1,19 @@
+--- a/src/main/java/com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java
++++ b/src/main/java/com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java
+@@ -174,2 +174,5 @@
+   public int computeExecPathLengthDiff(DerivedArtifact artifact) {
++    if (!isOutputPath(artifact.getExecPath(), outputRoot)) {
++      return 0;
++    }
+     String unmappedPath = artifact.getExecPathString();
+@@ -230,3 +233,3 @@
+     if (artifact instanceof DerivedArtifact) {
+-      return true;
++      return isOutputPath(artifact, outputRoot);
+     }
+@@ -327,3 +330,4 @@
+   private static boolean isOutputPath(PathFragment pathFragment, PathFragment outputRoot) {
+-    return pathFragment.startsWith(outputRoot);
++    return pathFragment.startsWith(outputRoot)
++        && pathFragment.getPathString().indexOf('/', outputRoot.getPathString().length() + 1) >= 0;
+   }

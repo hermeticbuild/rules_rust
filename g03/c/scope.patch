@@ -1,0 +1,12 @@
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -2545,3 +2545,3 @@
+             resource_set = get_rustc_resource_set(rust_toolchain),
+-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
++            execution_requirements = {} if stamp else {"supports-path-mapping": ""},
+         )
+@@ -2557,3 +2557,3 @@
+                 toolchain = toolchain,
+-                # execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
++                execution_requirements = {} if stamp else {"supports-path-mapping": ""},
+             )
