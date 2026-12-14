@@ -1,0 +1,291 @@
+diff --git a/cargo/private/cargo_build_script.bzl b/cargo/private/cargo_build_script.bzl
+index d54346b..2788420 100644
+--- a/cargo/private/cargo_build_script.bzl
++++ b/cargo/private/cargo_build_script.bzl
+@@ -9,6 +9,7 @@ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+ load("//cargo/private:cargo_toolchain.bzl", "cargo_version_mismatch", "find_cargo")
+ load("//rust:defs.bzl", "rust_common")
+ load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
++load("//rust/private:cargo_records.bzl", "cargo_record_inputs")
+
+ # buildifier: disable=bzl-visibility
+ load(
+@@ -487,6 +488,7 @@ def _cargo_build_script_impl(ctx):
+     out_dir = ctx.actions.declare_directory(ctx.label.name + ".out_dir")
+     env_out = ctx.actions.declare_file(ctx.label.name + ".env")
+     dep_env_out = ctx.actions.declare_file(ctx.label.name + ".depenv")
++    bindings = ctx.actions.declare_file(ctx.label.name + ".depenv.bindings")
+     flags_out = ctx.actions.declare_file(ctx.label.name + ".flags")
+     link_flags = ctx.actions.declare_file(ctx.label.name + ".linkflags")
+     link_search_paths = ctx.actions.declare_file(ctx.label.name + ".linksearchpaths")  # rustc-link-search, propagated from transitive dependencies
+@@ -792,13 +794,24 @@ def _cargo_build_script_impl(ctx):
+     build_script_inputs.extend(ctx.files.build_script_env_files)
+     args.add_all(ctx.files.build_script_env_files, format_each = "--input_dep_env_path=%s")
+
++    directories = []
+     for dep in ctx.attr.link_deps:
+         if rust_common.dep_info in dep and dep[rust_common.dep_info].dep_env:
+             dep_env_file = dep[rust_common.dep_info].dep_env
+-            args.add(dep_env_file, format = "--input_dep_env_path=%s")
+-            build_script_inputs.append(dep_env_file)
++            binding = []
+             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
+-                build_script_inputs.append(dep_build_info.out_dir)
++                if dep_build_info.out_dir:
++                    build_script_inputs.append(dep_build_info.out_dir)
++                    if dep_build_info.dep_env == dep_env_file:
++                        if binding:
++                            fail("Multiple producers of {}".format(dep_env_file))
++                        binding = cargo_record_inputs(dep_build_info)
++            args.add_joined([dep_env_file] + binding, format_joined = "--input_dep_env_path=%s", join_with = "\n", expand_directories = False)
++            build_script_inputs.extend([dep_env_file] + binding)
++            directories.extend(binding[1:])
++
++    data = depset([bindings] + directories, transitive = script_data)
++    args.add_all([f for f in data.to_list() if f.is_directory], format_each = "--binding-dir=%s", expand_directories = False)
+
+     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
+         build_script_inputs.append(dep_build_info.out_dir)
+@@ -835,6 +848,7 @@ def _cargo_build_script_impl(ctx):
+             cdylib_link_flags,
+             bin_link_flags,
+             dep_env_out,
++            bindings,
+             runfiles_dir,
+         ] + extra_output,
+         tools = [
+@@ -842,7 +856,7 @@ def _cargo_build_script_impl(ctx):
+             tools,
+         ],
+         inputs = depset(build_script_inputs, transitive = [runfiles_inputs]),
+-        mnemonic = "CargoBuildScriptRun",
++        mnemonic = "G03Writer" if ctx.label.name == "writer" else "CargoBuildScriptRun",
+         progress_message = "Running Cargo build script %{label}",
+         env = env,
+         toolchain = None,
+@@ -863,7 +877,7 @@ def _cargo_build_script_impl(ctx):
+             link_search_paths = link_search_paths,
+             bin_link_flags = bin_link_flags,
+             cdylib_link_flags = cdylib_link_flags,
+-            build_script_data = depset(transitive = script_data),
++            build_script_data = data,
+             compile_data = depset([runfiles_dir] + extra_output),
+         ),
+         OutputGroupInfo(
+diff --git a/cargo/private/cargo_build_script_runner/BUILD.bazel b/cargo/private/cargo_build_script_runner/BUILD.bazel
+index 685ff5a..be668be 100644
+--- a/cargo/private/cargo_build_script_runner/BUILD.bazel
++++ b/cargo/private/cargo_build_script_runner/BUILD.bazel
+@@ -19,7 +19,8 @@ rust_test(
+
+ rust_binary(
+     name = "runner",
+-    srcs = ["bin.rs"],
++    srcs = ["bin.rs", "cargo_records.rs"],
++    crate_root = "bin.rs",
+     edition = "2018",
+     visibility = ["//visibility:public"],
+     deps = [":cargo_build_script_runner"],
+diff --git a/cargo/private/cargo_build_script_runner/bin.rs b/cargo/private/cargo_build_script_runner/bin.rs
+index 0289630..e8ecf1d 100644
+--- a/cargo/private/cargo_build_script_runner/bin.rs
++++ b/cargo/private/cargo_build_script_runner/bin.rs
+@@ -15,6 +15,8 @@
+ //! A simple wrapper around a build_script execution to generate file to reuse
+ //! by rust_library/rust_binary.
+
++mod cargo_records;
++
+ use std::collections::BTreeMap;
+ use std::env;
+ use std::fs::{create_dir_all, read_dir, read_to_string, remove_file, write};
+@@ -62,6 +64,45 @@ fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, String> {
+     Ok(variables)
+ }
+
++// Only whole absolute values within a declared tree. No substring replacement
++// or search for bazel-out. If two slots collapse, do not choose by order.
++fn encode(outputs: &[BuildScriptOutput], roots: &[std::path::PathBuf]) -> Result<String, String> {
++    let mut table = String::from("G03B\n");
++    let mut dep = 0;
++    let mut env = 0;
++    for output in outputs {
++        let (kind, index, record) = match output {
++            BuildScriptOutput::DepEnv(record) => ("D", &mut dep, record),
++            BuildScriptOutput::Env(record) => ("E", &mut env, record),
++            _ => continue,
++        };
++        let position = *index;
++        *index += 1;
++        let Some((_, value)) = record.split_once('=') else {
++            continue;
++        };
++        let mut matched = false;
++        for (slot, root) in roots.iter().enumerate() {
++            let Ok(child) = Path::new(value).strip_prefix(root) else {
++                continue;
++            };
++            if matched
++                || child
++                    .components()
++                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
++            {
++                return Err(format!("ambiguous or escaping Cargo reference {value}"));
++            }
++            matched = true;
++            table.push_str(&format!(
++                "{kind}\t{position}\t{slot}\t{}\n",
++                child.display()
++            ));
++        }
++    }
++    Ok(table)
++}
++
+ fn run_buildrs() -> Result<(), String> {
+     // We use exec_root.join rather than std::fs::canonicalize, to avoid resolving symlinks, as
+     // some execution strategies and remote execution environments may use symlinks in ways which
+@@ -83,6 +124,7 @@ fn run_buildrs() -> Result<(), String> {
+         stdout_path,
+         stderr_path,
+         input_dep_env_paths,
++        binding_dirs,
+         target_rustc_flags,
+         cargo_manifest_maker,
+         allow_build_script_to_detect_nonhermetic_paths,
+@@ -153,7 +195,15 @@ fn run_buildrs() -> Result<(), String> {
+     // `CARGO_MANIFEST_DIR`.
+     set_script_runfiles_env(&script_path, &mut command);
+
+-    for dep_env_path in input_dep_env_paths.iter() {
++    for spec in &input_dep_env_paths {
++        if let Some(lines) = cargo_records::read(spec, "D")? {
++            for line in lines {
++                let (key, value) = line.split_once('=').ok_or("bad DEP_ record")?;
++                command.env(key, value.replace("${pwd}", &exec_root.to_string_lossy()));
++            }
++            continue;
++        }
++        let dep_env_path = spec.split('\n').next().unwrap();
+         let contents = read_to_string(dep_env_path)
+             .map_err(|_| "error: Dependency environment file unreadable".to_owned())?;
+         for (key, value) in parse_env_file(&contents)? {
+@@ -232,6 +280,13 @@ fn run_buildrs() -> Result<(), String> {
+         }
+     }
+
++    let mut roots = vec![out_dir_abs.clone()];
++    roots.extend(binding_dirs.iter().map(|dir| exec_root.join(dir)));
++    write(
++        format!("{output_dep_env_path}.bindings"),
++        encode(&buildrs_outputs, &roots)?,
++    )
++    .map_err(|e| e.to_string())?;
+     write(
+         &env_file,
+         BuildScriptOutput::outputs_to_env(&buildrs_outputs, &exec_root.to_string_lossy(), &out_dir)
+@@ -439,6 +494,7 @@ struct Args {
+     stdout_path: Option<String>,
+     stderr_path: Option<String>,
+     input_dep_env_paths: Vec<String>,
++    binding_dirs: Vec<String>,
+     target_rustc_flags: Vec<String>,
+     cargo_manifest_maker: RunfilesMaker,
+     allow_build_script_to_detect_nonhermetic_paths: bool,
+@@ -468,6 +524,7 @@ impl Args {
+         let mut stdout_path = None;
+         let mut stderr_path = None;
+         let mut input_dep_env_paths = Vec::new();
++        let mut binding_dirs = Vec::new();
+         let mut target_rustc_flags = Vec::new();
+         let mut cargo_manifest_maker: Result<RunfilesMaker, String> =
+             Err("Argument `cargo_manifest_args` not provided".to_owned());
+@@ -503,6 +560,8 @@ impl Args {
+                 stderr_path = Some(arg.split_off("--stderr=".len()));
+             } else if arg.starts_with("--input_dep_env_path=") {
+                 input_dep_env_paths.push(arg.split_off("--input_dep_env_path=".len()));
++            } else if arg.starts_with("--binding-dir=") {
++                binding_dirs.push(arg.split_off("--binding-dir=".len()));
+             } else if arg.starts_with("--target_rustc_flag=") {
+                 target_rustc_flags.push(arg.split_off("--target_rustc_flag=".len()));
+             } else if arg.starts_with("--cargo_manifest_args=") {
+@@ -528,6 +587,7 @@ impl Args {
+             stdout_path,
+             stderr_path,
+             input_dep_env_paths,
++            binding_dirs,
+             target_rustc_flags,
+             cargo_manifest_maker: cargo_manifest_maker.unwrap(),
+             allow_build_script_to_detect_nonhermetic_paths,
+diff --git a/rust/private/cargo_records.bzl b/rust/private/cargo_records.bzl
+new file mode 100644
+index 0000000..64dcea6
+--- /dev/null
++++ b/rust/private/cargo_records.bzl
+@@ -0,0 +1,10 @@
++"""G0.3 probe only. Slots are local to one writer and its files."""
++
++def cargo_record_inputs(info):
++    if not info.dep_env or not info.out_dir:
++        return []
++    data = getattr(info, "build_script_data", depset()).to_list()
++    for f in data:
++        if f.path == info.dep_env.path + ".bindings" and f.owner == info.dep_env.owner:
++            return [f, info.out_dir] + [d for d in data if d.is_directory]
++    return []
+diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+index 8210352..ae759de 100644
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -30,6 +30,7 @@ load("@rules_cc//cc/common:cc_helper.bzl", "cc_helper", "linker_mode")
+ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+ load("@rules_cc//cc/common:debug_package_info.bzl", "DebugPackageInfo")
+ load(":common.bzl", "rust_common")
++load(":cargo_records.bzl", "cargo_record_inputs")
+ load(":lto.bzl", "construct_lto_arguments")
+ load(
+     ":pic_utils.bzl",
+@@ -1303,8 +1304,13 @@ def construct_arguments(
+     # Wrapper args first
+     process_wrapper_flags = ctx.actions.args()
+
++    bindings = {
++        info.rustc_env: cargo_record_inputs(info)
++        for info in dep_info.transitive_build_infos.to_list()
++        if info.rustc_env in build_env_files
++    }
+     for build_env_file in build_env_files:
+-        process_wrapper_flags.add("--env-file", build_env_file)
++        process_wrapper_flags.add_joined("--env-file", [build_env_file] + bindings.get(build_env_file, []), join_with = "\n", expand_directories = False)
+
+     process_wrapper_flags.add_all(build_flags_files, before_each = "--arg-file")
+     if bin_link_flags:
+diff --git a/util/process_wrapper/main.rs b/util/process_wrapper/main.rs
+index 60a6a26..4cd2565 100644
+--- a/util/process_wrapper/main.rs
++++ b/util/process_wrapper/main.rs
+@@ -12,6 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+
++mod cargo_records;
+ mod flags;
+ mod options;
+ mod output;
+diff --git a/util/process_wrapper/options.rs b/util/process_wrapper/options.rs
+index 1f958fb..4ba72d2 100644
+--- a/util/process_wrapper/options.rs
++++ b/util/process_wrapper/options.rs
+@@ -422,7 +422,11 @@ fn select_binary_args(records: Vec<String>, name: &str) -> Result<Vec<String>, O
+ pub(crate) fn env_from_files(paths: Vec<String>) -> Result<HashMap<String, String>, OptionError> {
+     let mut env_vars = HashMap::new();
+     for path in paths.into_iter() {
+-        let lines = read_file_to_array(&path).map_err(OptionError::Generic)?;
++        let lines = match crate::cargo_records::read(&path, "E").map_err(OptionError::Generic)? {
++            Some(lines) => lines,
++            None => read_file_to_array(path.split('\n').next().unwrap())
++                .map_err(OptionError::Generic)?,
++        };
+         for line in lines.into_iter() {
+             let (k, v) = line
+                 .split_once('=')
