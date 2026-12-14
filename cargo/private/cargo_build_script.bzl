@@ -665,12 +665,12 @@ def _cargo_build_script_impl(ctx):
 
     # Inform build scripts of rustc flags
     # https://github.com/rust-lang/cargo/issues/9600
-    env["CARGO_ENCODED_RUSTFLAGS"] = "\\x1f".join([
-        # Allow build scripts to locate the generated sysroot
-        "--sysroot=${{pwd}}/{}".format(toolchain.sysroot),
+    encoded_tail = "\\x1f" + "\\x1f".join([
         # Keep build scripts from baking the exec root into their output
         "--remap-path-prefix=${pwd}=.",
     ] + ctx.attr.rustc_flags)
+    encoded_rustflags = "--sysroot=${pwd}/" + toolchain.sysroot + encoded_tail
+    env["CARGO_ENCODED_RUSTFLAGS"] = encoded_rustflags
 
     for f in ctx.attr.crate_features:
         env["CARGO_FEATURE_" + f.upper().replace("-", "_")] = "1"
@@ -731,6 +731,26 @@ def _cargo_build_script_impl(ctx):
     # See https://doc.rust-lang.org/cargo/reference/build-scripts.html#-sys-packages
     # for details.
     args = ctx.actions.args()
+
+    # G0.2. Bind defaults only after user/toolchain overrides have been merged.
+    # These are observed by the runner before the script changes directory.
+    if env.get("RUSTC") == toolchain.rustc.path:
+        env.pop("RUSTC")
+        args.add(toolchain.rustc, format = "--set_env=RUSTC=%s")
+    if env.get("CARGO_MANIFEST_DIR") == manifest_dir:
+        env.pop("CARGO_MANIFEST_DIR")
+        args.add_all([runfiles_dir], format_each = "--set_env=CARGO_MANIFEST_DIR=%s/" + _CARGO_MANIFEST_DIR, expand_directories = False)
+    if env.get("CARGO_ENCODED_RUSTFLAGS") == encoded_rustflags:
+        env.pop("CARGO_ENCODED_RUSTFLAGS")
+        args.add_all(
+            [toolchain.sysroot_anchor],
+            map_each = _get_dirname,
+            format_each = "--set_env=CARGO_ENCODED_RUSTFLAGS=--sysroot=${pwd}/%s" + encoded_tail.replace("%", "%%"),
+        )
+    for name, tool in [("RUSTDOC", toolchain.rust_doc), ("CARGO", cargo.cargo)]:
+        if tool and env.get(name) == "${pwd}/" + tool.path:
+            env.pop(name)
+            args.add(tool, format = "--set_env=" + name + "=${pwd}/%s")
 
     # Query this configuration, not the build-script executable or an assumed
     # consumer crate type. Executable rustc_flags may reference compile-only data.

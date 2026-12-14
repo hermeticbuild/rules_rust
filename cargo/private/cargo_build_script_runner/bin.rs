@@ -69,10 +69,6 @@ fn run_buildrs() -> Result<(), String> {
     // directory - resolving these may cause tools which inspect $0, or try to resolve files
     // relative to themselves, to fail.
     let exec_root = env::current_dir().expect("Failed to get current directory");
-    let manifest_dir_env = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR was not set");
-    let rustc_env = env::var("RUSTC").expect("RUSTC was not set");
-    let manifest_dir = exec_root.join(manifest_dir_env);
-    let rustc = exec_root.join(&rustc_env);
     let Args {
         progname,
         crate_links,
@@ -91,6 +87,11 @@ fn run_buildrs() -> Result<(), String> {
         cargo_manifest_maker,
         allow_build_script_to_detect_nonhermetic_paths,
     } = Args::parse();
+
+    let manifest_dir_env = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR was not set");
+    let rustc_env = env::var("RUSTC").expect("RUSTC was not set");
+    let manifest_dir = exec_root.join(manifest_dir_env);
+    let rustc = exec_root.join(&rustc_env);
 
     cargo_manifest_maker.create_runfiles_dir().unwrap();
 
@@ -473,7 +474,10 @@ impl Args {
         let mut allow_build_script_to_detect_nonhermetic_paths = false;
 
         for mut arg in env::args().skip(1) {
-            if arg.starts_with("--script=") {
+            if let Some(binding) = arg.strip_prefix("--set_env=") {
+                let (name, value) = binding.split_once('=').expect("expected NAME=VALUE");
+                env::set_var(name, value);
+            } else if arg.starts_with("--script=") {
                 progname = Ok(arg.split_off("--script=".len()));
             } else if arg.starts_with("--links=") {
                 crate_links = Ok(arg.split_off("--links=".len()));
