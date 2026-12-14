@@ -900,7 +900,8 @@ def collect_inputs(
         experimental_use_cc_common_link = False,
         include_link_flags = True,
         force_link_inputs = False,
-        runtime_libs = None):
+        runtime_libs = None,
+        include_transitive_srcs = True):
     """Gather's the inputs and required input information for a rustc action
 
     Args:
@@ -926,6 +927,8 @@ def collect_inputs(
             normally be handled as a non-linking compile action.
         runtime_libs (depset[File], optional): Runtime libraries from the C++ toolchain
             selected for `crate_info.type`.
+        include_transitive_srcs (bool, optional): Whether `transitive_srcs_in_inputs` adds the sources of
+            transitive dependencies. Pass False for actions that only write diagnostics.
 
     Returns:
         tuple: A tuple: A tuple of the following items:
@@ -1022,7 +1025,7 @@ def collect_inputs(
             transitive_crate_outputs,
             crate_info.compile_data,
             dep_info.transitive_proc_macro_data,
-        ] + ([dep_info.transitive_srcs] if toolchain._transitive_srcs_in_inputs else []) + toolchain_files + ([] if experimental_use_cc_common_link or not is_linking_action else [
+        ] + ([dep_info.transitive_srcs] if include_transitive_srcs and toolchain._transitive_srcs_in_inputs else []) + toolchain_files + ([] if experimental_use_cc_common_link or not is_linking_action else [
             runtime_libs,
         ]) + ([linker_depset] if is_linking_action and not experimental_use_cc_common_link else []),
     )
