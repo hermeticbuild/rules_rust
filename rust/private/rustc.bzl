@@ -2384,7 +2384,10 @@ def rustc_compile(
 
     args_metadata = None
     if build_metadata:
-        metadata_emit = ["link"]
+        # rustc hashes the requested output kinds even with -Zno-codegen.
+        # Match the ThinLTO rlib's object request to keep its crate hash
+        # identical for downstream crates reading the hollow rlib (E0460).
+        metadata_emit = ["link", "obj"] if distributed_thin_lto else ["link"]
         args_metadata, _ = construct_arguments(
             ctx = ctx,
             attr = attr,

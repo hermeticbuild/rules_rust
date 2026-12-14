@@ -146,6 +146,11 @@ def _distributed_thin_lto_library(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
     action = [action for action in target.actions if action.mnemonic == "Rustc"][0]
+    metadata = [action for action in target.actions if action.mnemonic == "RustcMetadata"][0]
+    assert_argv_contains(env, metadata, "-Zno-codegen")
+    assert_argv_contains(env, metadata, "--emit=obj")
+    assert_argv_contains_prefix(env, metadata, "--emit=link=")
+    asserts.false(env, any([f.extension == "o" for f in metadata.outputs.to_list()]))
 
     assert_argv_contains(env, action, "--emit=link")
     assert_argv_contains_prefix(env, action, "--emit=obj=")
@@ -170,7 +175,9 @@ def _distributed_thin_lto_library(ctx):
 
 _distributed_thin_lto_library_test = analysistest.make(
     _distributed_thin_lto_library,
-    config_settings = _DISTRIBUTED_THIN_LTO_CONFIG_SETTINGS,
+    config_settings = _DISTRIBUTED_THIN_LTO_CONFIG_SETTINGS | {
+        str(Label("//rust/settings:pipelined_compilation")): True,
+    },
 )
 
 def _assert_distributed_thin_lto_link(env, target):
