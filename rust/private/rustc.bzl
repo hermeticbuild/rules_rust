@@ -495,6 +495,18 @@ def _get_linker_path(linker_config):
         action_name = linker_config.action_name,
     )
 
+def _linker_files(cc_toolchain):
+    if not cc_toolchain:
+        return depset()
+    if hasattr(cc_toolchain, "_linker_files"):
+        return cc_toolchain._linker_files
+    return cc_toolchain.linker_files()
+
+def _exact_linker_file(path, files):
+    # A basename can name several tools. Bind only the exact, unique artifact.
+    matches = [f for f in files if f.path == path]
+    return matches[0] if len(matches) == 1 else None
+
 def _get_linker_env(linker_config):
     if linker_config.variables == None:
         return {}
@@ -936,12 +948,7 @@ def collect_inputs(
     # rules_rust is not coupled with Bazel release. Remove conditional and change to
     # _linker_files once Starlark CcToolchainInfo is visible to Bazel.
     # https://github.com/bazelbuild/rules_rust/issues/2425
-    if not cc_toolchain:
-        linker_depset = depset()
-    elif hasattr(cc_toolchain, "_linker_files"):
-        linker_depset = cc_toolchain._linker_files
-    else:
-        linker_depset = cc_toolchain.linker_files()
+    linker_depset = _linker_files(cc_toolchain)
     compilation_mode = ctx.var["COMPILATION_MODE"]
 
     use_pic = should_use_pic(
@@ -1652,11 +1659,18 @@ def construct_arguments(
                 if sdkroot != None:
                     env["SDKROOT"] = sdkroot
 
-            rustc_flags.add_all(
-                [linker_config],
-                map_each = _get_linker_path,
-                format_each = "--codegen=linker=%s",
+            linker_file = linker_config.rust_linker or _exact_linker_file(
+                _get_linker_path(linker_config),
+                _linker_files(cc_toolchain).to_list(),
             )
+            if linker_file:
+                rustc_flags.add(linker_file, format = "--codegen=linker=%s")
+            else:
+                rustc_flags.add_all(
+                    [linker_config],
+                    map_each = _get_linker_path,
+                    format_each = "--codegen=linker=%s",
+                )
 
             # Split link args into individual "--codegen=link-arg=" flags to handle nested spaces.
             # Additional context: https://github.com/rust-lang/rust/pull/36574
