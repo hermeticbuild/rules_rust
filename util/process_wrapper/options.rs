@@ -68,6 +68,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut out_dir_raw = None;
     let mut prepend_path_raw = None;
     let mut arg_file_raw = None;
+    let mut arg_file_out_dir_raw = None;
     let mut bin_arg_file_raw = None;
     let mut cargo_bin_name = None;
     let mut check_output_for_working_dir_raw = None;
@@ -82,6 +83,11 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut flags = Flags::new();
     let mut require_explicit_unstable_features = None;
     flags.define_repeated_flag("--subst", "", &mut subst_mapping_raw);
+    flags.define_repeated_flag(
+        "--arg-file-out-dir",
+        "Bind a Cargo argument file to its producing OUT_DIR.",
+        &mut arg_file_out_dir_raw,
+    );
     flags.define_flag("--volatile-status-file", "", &mut volatile_status_file_raw);
     flags.define_flag(
         "--resolved-env-file",
@@ -270,7 +276,21 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         // handle the working-directory prefix.
         environment_file_block.insert("OUT_DIR".to_owned(), format!("${{pwd}}/{out_dir}"));
     }
-    let mut file_arguments = args_from_file(arg_file_raw.unwrap_or_default())?;
+    let mut owners = HashMap::new();
+    let bindings = arg_file_out_dir_raw.unwrap_or_default();
+    for pair in bindings.chunks(2) {
+        let [file, dir] = pair else {
+            return Err(OptionError::Generic(
+                "--arg-file-out-dir requires FILE DIR".into(),
+            ));
+        };
+        if owners.insert(file, dir).is_some_and(|prev| prev != dir) {
+            return Err(OptionError::Generic(format!(
+                "ambiguous OUT_DIR for {file}"
+            )));
+        }
+    }
+    let mut file_arguments = args_from_file(arg_file_raw.unwrap_or_default(), &owners)?;
     if let Some(paths) = bin_arg_file_raw {
         let name = cargo_bin_name
             .as_deref()
@@ -280,7 +300,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
                     "--bin-arg-file requires a nonempty --cargo-bin-name".to_owned(),
                 )
             })?;
-        file_arguments.extend(select_binary_args(args_from_file(paths)?, name)?);
+        file_arguments.extend(select_binary_args(args_from_file(paths, &owners)?, name)?);
     }
     // Process --copy-output
     let copy_output = copy_output_raw
@@ -390,7 +410,10 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     })
 }
 
-fn args_from_file(paths: Vec<String>) -> Result<Vec<String>, OptionError> {
+fn args_from_file(
+    paths: Vec<String>,
+    owners: &HashMap<&String, &String>,
+) -> Result<Vec<String>, OptionError> {
     let mut args = vec![];
     for path in paths.iter() {
         let mut lines = read_file_to_array(path).map_err(|err| {
@@ -399,6 +422,11 @@ fn args_from_file(paths: Vec<String>) -> Result<Vec<String>, OptionError> {
                 err, paths
             ))
         })?;
+        if let Some(dir) = owners.get(path) {
+            for line in &mut lines {
+                *line = line.replace("${out_dir}", dir);
+            }
+        }
         args.append(&mut lines);
     }
     Ok(args)

@@ -24,7 +24,7 @@ use std::process::Command;
 use cargo_build_script_runner::cargo_manifest_dir::{remove_symlink, symlink, RunfilesMaker};
 use cargo_build_script_runner::{BuildScriptOutput, CompileAndLinkFlags, SUPPRESS_WARNINGS_ENV};
 
-fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, String> {
+fn parse_env_file(contents: &str, owner: Option<&str>) -> Result<Vec<(String, String)>, String> {
     fn push_variable(
         variables: &mut Vec<(String, String)>,
         variable: &mut String,
@@ -41,7 +41,18 @@ fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, String> {
     let mut variable = String::new();
 
     for line in contents.lines() {
-        if let Some(value) = line.strip_suffix('\\') {
+        if let Some(dir) = owner {
+            // Generated DEP_* records are single lines. The writer adds one
+            // escape to any value ending with one or more backslashes.
+            variable.push_str(
+                &line
+                    .strip_suffix('\\')
+                    .unwrap_or(line)
+                    .replace("${out_dir}", dir),
+            );
+            push_variable(&mut variables, &mut variable)?;
+            continue;
+        } else if let Some(value) = line.strip_suffix('\\') {
             variable.push_str(value);
             variable.push('\n');
             continue;
@@ -153,10 +164,10 @@ fn run_buildrs() -> Result<(), String> {
     // `CARGO_MANIFEST_DIR`.
     set_script_runfiles_env(&script_path, &mut command);
 
-    for dep_env_path in input_dep_env_paths.iter() {
+    for (dep_env_path, owner) in &input_dep_env_paths {
         let contents = read_to_string(dep_env_path)
             .map_err(|_| "error: Dependency environment file unreadable".to_owned())?;
-        for (key, value) in parse_env_file(&contents)? {
+        for (key, value) in parse_env_file(&contents, owner.as_deref())? {
             command.env(key, value.replace("${pwd}", &exec_root.to_string_lossy()));
         }
     }
@@ -244,6 +255,7 @@ fn run_buildrs() -> Result<(), String> {
             &buildrs_outputs,
             &crate_links,
             &exec_root.to_string_lossy(),
+            &out_dir,
         )
         .as_bytes(),
     )
@@ -438,7 +450,7 @@ struct Args {
     output_dep_env_path: String,
     stdout_path: Option<String>,
     stderr_path: Option<String>,
-    input_dep_env_paths: Vec<String>,
+    input_dep_env_paths: Vec<(String, Option<String>)>,
     target_rustc_flags: Vec<String>,
     cargo_manifest_maker: RunfilesMaker,
     allow_build_script_to_detect_nonhermetic_paths: bool,
@@ -502,7 +514,15 @@ impl Args {
             } else if arg.starts_with("--stderr=") {
                 stderr_path = Some(arg.split_off("--stderr=".len()));
             } else if arg.starts_with("--input_dep_env_path=") {
-                input_dep_env_paths.push(arg.split_off("--input_dep_env_path=".len()));
+                input_dep_env_paths.push((arg.split_off("--input_dep_env_path=".len()), None));
+            } else if let Some(dir) = arg.strip_prefix("--input_dep_env_out_dir=") {
+                let (_, owner) = input_dep_env_paths
+                    .last_mut()
+                    .expect("expected dep env file");
+                assert!(
+                    owner.replace(dir.to_owned()).is_none(),
+                    "multiple DEP_* owners"
+                );
             } else if arg.starts_with("--target_rustc_flag=") {
                 target_rustc_flags.push(arg.split_off("--target_rustc_flag=".len()));
             } else if arg.starts_with("--cargo_manifest_args=") {

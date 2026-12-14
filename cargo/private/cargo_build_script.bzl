@@ -798,7 +798,12 @@ def _cargo_build_script_impl(ctx):
             args.add(dep_env_file, format = "--input_dep_env_path=%s")
             build_script_inputs.append(dep_env_file)
             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
-                build_script_inputs.append(dep_build_info.out_dir)
+                if dep_build_info.out_dir:
+                    build_script_inputs.append(dep_build_info.out_dir)
+                    if dep_build_info.dep_env == dep_env_file:
+                        # The exact File matches, including its configuration.
+                        # Supplied files need not have an owning build script.
+                        args.add_all([dep_build_info.out_dir], format_each = "--input_dep_env_out_dir=%s", expand_directories = False)
 
     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
         build_script_inputs.append(dep_build_info.out_dir)
