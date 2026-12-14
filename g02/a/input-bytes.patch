@@ -1,0 +1,72 @@
+diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+index 821035207..b5db1159e 100644
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -1474,6 +1474,11 @@ def construct_arguments(
+         rustc_flags.add(output_hash, format = "--codegen=metadata=-%s")
+         rustc_flags.add(output_hash, format = "--codegen=extra-filename=-%s")
+ 
++        # G0.2 experiment. Both actions must supply the same ordered inputs.
++        if not crate_info.root.is_source and tool_file == toolchain.rustc:
++            process_wrapper_flags.add_all(crate_info.srcs, before_each = "--metadata-input")
++            process_wrapper_flags.add_all(crate_info.compile_data, before_each = "--metadata-input")
++
+     if output_dir:
+         # Emit `--out-dir=<place-to-put-outputs>`. Semantics depend on whether
+         # `crate_info.output` is a file (rustc: rlib/binary) or a directory
+diff --git a/rust/private/utils.bzl b/rust/private/utils.bzl
+index 4accc7427..b6c2182d5 100644
+--- a/rust/private/utils.bzl
++++ b/rust/private/utils.bzl
+@@ -222,7 +222,9 @@ def determine_output_hash(crate_root, label):
+     """
+ 
+     # Take the absolute value of hash() since it could be negative.
+-    h = abs(hash(crate_root.path) + hash(repr(label)))
++    # Keep ordinary sources (including external paths) byte-for-byte unchanged.
++    path = crate_root.path if crate_root.is_source else crate_root.short_path
++    h = abs(hash(path) + hash(repr(label)))
+     return repr(h)
+ 
+ def get_preferred_artifact(library_to_link, use_pic):
+diff --git a/util/process_wrapper/options.rs b/util/process_wrapper/options.rs
+index 1f958fb79..352dddf53 100644
+--- a/util/process_wrapper/options.rs
++++ b/util/process_wrapper/options.rs
+@@ -81,6 +81,12 @@ pub(crate) fn options() -> Result<Options, OptionError> {
+     let mut rustc_output_format_raw = None;
+     let mut flags = Flags::new();
+     let mut require_explicit_unstable_features = None;
++    let mut metadata_inputs = None;
++    flags.define_repeated_flag(
++        "--metadata-input",
++        "Include this declared source or compile input in the Rust disambiguator.",
++        &mut metadata_inputs,
++    );
+     flags.define_repeated_flag("--subst", "", &mut subst_mapping_raw);
+     flags.define_flag("--volatile-status-file", "", &mut volatile_status_file_raw);
+     flags.define_flag(
+@@ -359,6 +365,23 @@ pub(crate) fn options() -> Result<Options, OptionError> {
+ 
+     // Append all the arguments fetched from files to those provided via command line.
+     child_args.append(&mut file_arguments);
++    if let Some(inputs) = metadata_inputs {
++        use std::collections::hash_map::DefaultHasher;
++        use std::hash::{Hash, Hasher};
++
++        // G0.2 probe only. Hash length-delimited file contents. Both compiles must
++        // agree even across different layouts, temporary directories and executors.
++        let mut hasher = DefaultHasher::new();
++        for path in inputs {
++            std::fs::read(&path)
++                .map_err(|e| OptionError::Generic(format!("reading metadata input {path}: {e}")))?
++                .hash(&mut hasher);
++        }
++        child_args.push(format!(
++            "--codegen=metadata=inputs-{:016x}",
++            hasher.finish()
++        ));
++    }
+     let child_args = prepare_args(
+         child_args,
+         &subst_mappings,
