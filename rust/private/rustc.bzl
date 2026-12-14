@@ -70,6 +70,8 @@ RUST_LINK_CC_FEATURE = "rules_rust_link_cc"
 
 BuildInfo = _BuildInfo
 
+CargoDepEnvOrigin = provider(fields = ["file", "directory"])
+
 AliasableDepInfo = provider(
     doc = "A provider mapping an alias name to a Crate's information.",
     fields = {
@@ -2814,6 +2816,13 @@ def rustc_compile(
         providers.extend([rust_common.test_crate_info(crate = crate_info), dep_info])
     else:
         providers.extend([crate_info, dep_info])
+
+    # G0.2 follow-up. Only the writer certifies its serialization.
+    if dep_info.dep_env:
+        for dep in getattr(attr, "deps", []):
+            if CargoDepEnvOrigin in dep and dep[CargoDepEnvOrigin].file == dep_info.dep_env:
+                providers.append(dep[CargoDepEnvOrigin])
+                break
 
     use_pic = should_use_pic(
         cc_toolchain = cc_toolchain,

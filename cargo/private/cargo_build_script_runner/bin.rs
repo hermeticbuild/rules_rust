@@ -48,7 +48,7 @@ fn parse_env_file(contents: &str, owner: Option<&str>) -> Result<Vec<(String, St
                 &line
                     .strip_suffix('\\')
                     .unwrap_or(line)
-                    .replace("${out_dir}", dir),
+                    .replace("${pwd}/${out_dir}", &format!("${{pwd}}/{dir}")),
             );
             push_variable(&mut variables, &mut variable)?;
             continue;

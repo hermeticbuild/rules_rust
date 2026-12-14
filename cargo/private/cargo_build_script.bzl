@@ -13,6 +13,7 @@ load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
 # buildifier: disable=bzl-visibility
 load(
     "//rust/private:rustc.bzl",
+    "CargoDepEnvOrigin",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
     "get_linker_and_args",
@@ -797,13 +798,11 @@ def _cargo_build_script_impl(ctx):
             dep_env_file = dep[rust_common.dep_info].dep_env
             args.add(dep_env_file, format = "--input_dep_env_path=%s")
             build_script_inputs.append(dep_env_file)
+            if CargoDepEnvOrigin in dep and dep[CargoDepEnvOrigin].file == dep_env_file:
+                args.add_all([dep[CargoDepEnvOrigin].directory], format_each = "--input_dep_env_out_dir=%s", expand_directories = False)
             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
                 if dep_build_info.out_dir:
                     build_script_inputs.append(dep_build_info.out_dir)
-                    if dep_build_info.dep_env == dep_env_file:
-                        # The exact File matches, including its configuration.
-                        # Supplied files need not have an owning build script.
-                        args.add_all([dep_build_info.out_dir], format_each = "--input_dep_env_out_dir=%s", expand_directories = False)
 
     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
         build_script_inputs.append(dep_build_info.out_dir)
@@ -859,6 +858,7 @@ def _cargo_build_script_impl(ctx):
         # the cargo_build_script label won't actually run the build script
         # since bazel is lazy.
         DefaultInfo(files = depset([out_dir])),
+        CargoDepEnvOrigin(file = dep_env_out, directory = out_dir),
         BuildInfo(
             out_dir = out_dir,
             rustc_env = env_out,
