@@ -1,0 +1,54 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_proc_macro")
+
+cargo_build_script(
+    name = "writer",
+    srcs = ["writer.rs"],
+    compile_data = ["word.txt"],
+    edition = "2021",
+    links = "joint",
+)
+
+write_file(
+    name = "generated_root",
+    out = "generated.rs",
+    content = [
+        'pub fn value() -> &\'static str { include_str!(env!("OWN_MARKER")) }',
+    ],
+)
+
+rust_library(
+    name = "carrier",
+    srcs = ["generated_root"],
+    crate_root = "generated_root",
+    edition = "2021",
+    deps = ["writer"],
+)
+
+cargo_build_script(
+    name = "reader",
+    srcs = ["reader.rs"],
+    edition = "2021",
+    link_deps = ["carrier"],
+)
+
+rust_proc_macro(
+    name = "expand",
+    srcs = ["expand.rs"],
+    data = ["host.txt"],
+    edition = "2021",
+)
+
+rust_binary(
+    name = "app",
+    srcs = ["app.rs"],
+    edition = "2021",
+    proc_macro_deps = ["expand"],
+    rustc_env = {"STAMP": "{STABLE_JOINT}"},
+    stamp = 1,
+    deps = [
+        "carrier",
+        "reader",
+    ],
+)
