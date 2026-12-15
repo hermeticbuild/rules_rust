@@ -31,6 +31,9 @@ pub(crate) struct Options {
     pub(crate) executable: String,
     // Contains arguments for the child process fetched from files.
     pub(crate) child_arguments: Vec<String>,
+    // The child command line before `--subst` substitution, which leaves out
+    // the execroot path.
+    pub(crate) unsubstituted_command: Vec<String>,
     // Absolute working directory used for `${pwd}` substitutions.
     pub(crate) working_dir: String,
     // Contains environment variables for the child process fetched from files.
@@ -359,6 +362,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
 
     // Append all the arguments fetched from files to those provided via command line.
     child_args.append(&mut file_arguments);
+    let unsubstituted_command = child_args.clone();
     let child_args = prepare_args(
         child_args,
         &subst_mappings,
@@ -376,6 +380,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     Ok(Options {
         executable: exec_path.to_owned(),
         child_arguments: args.to_vec(),
+        unsubstituted_command,
         working_dir: current_dir,
         child_environment: vars,
         check_output_for_working_dir: check_output_for_working_dir_raw.unwrap_or_default(),
