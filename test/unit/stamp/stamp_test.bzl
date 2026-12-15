@@ -7,6 +7,7 @@ load(
     "assert_action_mnemonic",
     "assert_argv_contains",
     "assert_argv_contains_not",
+    "assert_list_contains_adjacent_elements",
 )
 
 _STAMP_ATTR_VALUES = (0, 1, -1)
@@ -20,7 +21,7 @@ def _assert_not_stamped(env, action):
     assert_argv_contains_not(env, action, "bazel-out/stable-status.txt")
     assert_argv_contains_not(env, action, "--resolved-env-file")
 
-def _assert_stamped(env, target, action):
+def _assert_stamped(env, target, action, strip = False):
     assert_argv_contains(env, action, "--volatile-status-file")
     assert_argv_contains(env, action, "bazel-out/volatile-status.txt")
     assert_argv_contains_not(env, action, "--stable-status-file")
@@ -29,6 +30,11 @@ def _assert_stamped(env, target, action):
     resolvers = [a for a in target.actions if a.mnemonic == "RustStampEnv"]
     asserts.equals(env, 1, len(resolvers))
     assert_argv_contains(env, resolvers[0], "--stable-status-file")
+    if strip:
+        assert_list_contains_adjacent_elements(env, resolvers[0].argv, [
+            "--output",
+            "bazel-out/cfg/bin/" + target[rust_common.crate_info].output.short_path + ".stamped-env.json",
+        ])
     assert_argv_contains_not(env, resolvers[0], "--volatile-status-file")
     compile_inputs = [file.path for file in action.inputs.to_list()]
     resolver_inputs = [file.path for file in resolvers[0].inputs.to_list()]
@@ -51,7 +57,7 @@ def _stamp_build_flag_test_impl(ctx, flag_value):
     # libraries and tests.
     if flag_value:
         if is_bin and not is_test:
-            _assert_stamped(env, target, action)
+            _assert_stamped(env, target, action, strip = True)
         else:
             _assert_not_stamped(env, action)
     else:
@@ -68,6 +74,7 @@ def _stamp_build_flag_is_false_impl(ctx):
 stamp_build_flag_is_true_test = analysistest.make(
     _stamp_build_flag_is_true_impl,
     config_settings = {
+        "//command_line_option:experimental_output_paths": "strip",
         "//command_line_option:stamp": True,
     },
 )
