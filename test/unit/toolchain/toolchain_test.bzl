@@ -72,6 +72,25 @@ def _toolchain_location_expands_extra_rustc_flags_impl(ctx):
 
     return analysistest.end(env)
 
+def _source_files(toolchain_info):
+    return [file.short_path for file in toolchain_info.all_files.to_list() if file.is_source]
+
+def _toolchain_stages_rust_std_once_impl(ctx):
+    env = analysistest.begin(ctx)
+    toolchain_info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
+
+    asserts.false(env, "test/unit/toolchain/config.txt" in _source_files(toolchain_info))
+
+    return analysistest.end(env)
+
+def _toolchain_location_expansion_stages_rust_std_impl(ctx):
+    env = analysistest.begin(ctx)
+    toolchain_info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
+
+    asserts.true(env, "test/unit/toolchain/config.txt" in _source_files(toolchain_info))
+
+    return analysistest.end(env)
+
 def _toolchain_uses_custom_lto_flag_test_impl(ctx):
     env = analysistest.begin(ctx)
     toolchain_info = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
@@ -135,6 +154,8 @@ toolchain_specifies_target_triple_test = analysistest.make(_toolchain_specifies_
 toolchain_specifies_target_json_test = analysistest.make(_toolchain_specifies_target_json_test_impl)
 toolchain_location_expands_linkflags_test = analysistest.make(_toolchain_location_expands_linkflags_impl)
 toolchain_location_expands_extra_rustc_flags_test = analysistest.make(_toolchain_location_expands_extra_rustc_flags_impl)
+toolchain_stages_rust_std_once_test = analysistest.make(_toolchain_stages_rust_std_once_impl)
+toolchain_location_expansion_stages_rust_std_test = analysistest.make(_toolchain_location_expansion_stages_rust_std_impl)
 toolchain_uses_custom_lto_flag_test = analysistest.make(_toolchain_uses_custom_lto_flag_test_impl)
 std_libs_support_srcs_outside_package_test = analysistest.make(_std_libs_support_srcs_outside_package_test_impl)
 
@@ -289,6 +310,21 @@ def _define_test_targets():
         target_json = encoded_target_json,
     )
 
+    rust_toolchain(
+        name = "rust_sysroot_flag_toolchain",
+        binary_ext = "",
+        dylib_ext = ".so",
+        exec_triple = "x86_64-unknown-none",
+        rust_doc = ":mock_rustdoc",
+        rust_std = ":std_libs",
+        rustc = ":mock_rustc",
+        process_wrapper = "@rules_rust//util/process_wrapper",
+        linker = ":mock_rust_lld",
+        staticlib_ext = ".a",
+        stdlib_linkflags = ["test:sysroot=$(RUST_SYSROOT)"],
+        target_triple = "toolchain-test-triple",
+    )
+
     rust_lto_flag(
         name = "fat_lto",
         build_setting_default = "fat",
@@ -338,6 +374,14 @@ def toolchain_test_suite(name):
         name = "toolchain_location_expands_extra_rustc_flags_test",
         target_under_test = ":rust_location_expand_toolchain",
     )
+    toolchain_stages_rust_std_once_test(
+        name = "toolchain_stages_rust_std_once_test",
+        target_under_test = ":rust_sysroot_flag_toolchain",
+    )
+    toolchain_location_expansion_stages_rust_std_test(
+        name = "toolchain_location_expansion_stages_rust_std_test",
+        target_under_test = ":rust_location_expand_toolchain",
+    )
     toolchain_uses_custom_lto_flag_test(
         name = "toolchain_uses_custom_lto_flag_test",
         target_under_test = ":rust_custom_lto_toolchain",
@@ -365,6 +409,8 @@ def toolchain_test_suite(name):
             ":toolchain_specifies_inline_target_json_test",
             ":toolchain_location_expands_linkflags_test",
             ":toolchain_location_expands_extra_rustc_flags_test",
+            ":toolchain_stages_rust_std_once_test",
+            ":toolchain_location_expansion_stages_rust_std_test",
             ":toolchain_uses_custom_lto_flag_test",
             ":std_libs_support_srcs_outside_package_test",
             ":forwarded_rustc_lib_test",
