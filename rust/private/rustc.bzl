@@ -2432,6 +2432,16 @@ def rustc_compile(
         env["RUSTC_BOOTSTRAP"] = "1"
     env.update(extra_env)
 
+    process_wrapper = rust_toolchain.process_wrapper
+    if not process_wrapper:
+        fail("No process wrapper was defined for {}".format(ctx.label))
+
+    # Derived toolchains can replace the public executable without replacing
+    # the original wrapper's runfiles.
+    wrapper_files = getattr(rust_toolchain, "_process_wrapper_files_to_run", None)
+    if wrapper_files and wrapper_files.executable == process_wrapper:
+        process_wrapper = wrapper_files
+
     if stamp:
         declared_env = ctx.actions.declare_file(crate_info.output.basename + ".declared-env.json", sibling = crate_info.output)
         resolved_env = ctx.actions.declare_file(crate_info.output.basename + ".stamped-env.json", sibling = crate_info.output)
@@ -2451,7 +2461,7 @@ def rustc_compile(
         if out_dir != None:
             stamp_args.add("--ignore-env-key", "OUT_DIR")
         ctx.actions.run(
-            executable = rust_toolchain.process_wrapper,
+            executable = process_wrapper,
             inputs = build_env_files + [declared_env, ctx.info_file],
             outputs = [resolved_env],
             arguments = [stamp_args],
@@ -2515,10 +2525,6 @@ def rustc_compile(
 
     if use_split_debuginfo:
         action_outputs.append(dwo_outputs)  # buildifier: disable=uninitialized
-
-    process_wrapper = rust_toolchain.process_wrapper
-    if not process_wrapper:
-        fail("No process wrapper was defined for {}".format(ctx.label))
 
     if not rust_toolchain._bootstrapping:
         # Search code-generating rustc outputs for the resolved action working
