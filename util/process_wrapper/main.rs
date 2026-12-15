@@ -19,18 +19,20 @@ mod rustc;
 mod stamp_env;
 mod util;
 
+#[cfg(any(windows, test))]
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 #[cfg(windows)]
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::fs::{self, copy, OpenOptions};
+#[cfg(any(windows, test))]
+use std::hash::{Hash, Hasher};
 use std::io;
 #[cfg(any(windows, test))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{exit, Command, Stdio};
-#[cfg(windows)]
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tinyjson::JsonValue;
 
@@ -169,8 +171,23 @@ fn get_dependency_search_paths_from_args(
     Ok((dependency_paths, filtered_args))
 }
 
+/// Names the unified dependency directory after the child command line.
+///
+/// rustc passes the paths of the rlibs it links to the linker, and the
+/// linker records them in the PDB, so the name must be the same every time
+/// the same action runs. The child arguments name the action's outputs,
+/// which keeps the name unique among actions sharing an execroot.
+#[cfg(any(windows, test))]
+fn unified_dependency_dir_name(executable: &str, args: &[String]) -> String {
+    let mut hasher = DefaultHasher::new();
+    executable.hash(&mut hasher);
+    args.hash(&mut hasher);
+    format!("rules_rust_process_wrapper_deps_{:016x}", hasher.finish())
+}
+
 #[cfg(windows)]
 fn consolidate_dependency_search_paths(
+    executable: &str,
     args: &[String],
 ) -> Result<(Vec<String>, Option<PathBuf>), ProcessWrapperError> {
     let (dependency_paths, mut filtered_args) = get_dependency_search_paths_from_args(args)?;
@@ -179,20 +196,12 @@ fn consolidate_dependency_search_paths(
         return Ok((filtered_args, None));
     }
 
-    let unique_suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let dir_name = format!(
-        "rules_rust_process_wrapper_deps_{}_{}",
-        std::process::id(),
-        unique_suffix
-    );
-
     let base_dir = std::env::current_dir().map_err(|e| {
         ProcessWrapperError(format!("unable to read current working directory: {}", e))
     })?;
-    let unified_dir = base_dir.join(&dir_name);
+    let unified_dir = base_dir.join(unified_dependency_dir_name(executable, args));
+    // A killed earlier run of this action may have left the directory behind.
+    let _ = fs::remove_dir_all(&unified_dir);
     fs::create_dir_all(&unified_dir).map_err(|e| {
         ProcessWrapperError(format!(
             "unable to create unified dependency directory {}: {}",
@@ -272,6 +281,7 @@ fn consolidate_dependency_search_paths(
 
 #[cfg(not(windows))]
 fn consolidate_dependency_search_paths(
+    _executable: &str,
     args: &[String],
 ) -> Result<(Vec<String>, Option<PathBuf>), ProcessWrapperError> {
     Ok((args.to_vec(), None))
@@ -389,7 +399,7 @@ fn main() -> Result<(), ProcessWrapperError> {
     let opts = options().map_err(|e| ProcessWrapperError(e.to_string()))?;
 
     let (child_arguments, dep_dir_cleanup) =
-        consolidate_dependency_search_paths(&opts.child_arguments)?;
+        consolidate_dependency_search_paths(&opts.executable, &opts.child_arguments)?;
     let mut temp_dir_guard = TemporaryDirectoryGuard::new(dep_dir_cleanup);
 
     let mut command = Command::new(opts.executable);
@@ -562,6 +572,32 @@ mod test {
     fn test_contains_byte_sequence_without_match() {
         let mut contents = io::Cursor::new(b"/sandbox/manifests".as_slice());
         assert!(!contains_byte_sequence(&mut contents, b"/sandbox/manifest/").unwrap());
+    }
+
+    #[test]
+    fn test_unified_dependency_dir_name_is_stable_for_the_same_action() {
+        let args = vec![
+            "src/lib.rs".to_owned(),
+            "--out-dir=bazel-out/x64_windows-fastbuild/bin/foo".to_owned(),
+            "-Ldependency=bazel-out/x64_windows-fastbuild/bin/bar".to_owned(),
+        ];
+        assert_eq!(
+            unified_dependency_dir_name("rustc.exe", &args),
+            unified_dependency_dir_name("rustc.exe", &args.clone()),
+        );
+    }
+
+    #[test]
+    fn test_unified_dependency_dir_name_differs_between_actions() {
+        let args = |out_dir: &str| vec!["src/lib.rs".to_owned(), format!("--out-dir={}", out_dir)];
+        let names = [
+            unified_dependency_dir_name("rustc.exe", &args("bin/foo")),
+            unified_dependency_dir_name("rustc.exe", &args("bin/bar")),
+            unified_dependency_dir_name("clippy-driver.exe", &args("bin/foo")),
+        ];
+        assert_ne!(names[0], names[1]);
+        assert_ne!(names[0], names[2]);
+        assert_ne!(names[1], names[2]);
     }
 
     #[test]
