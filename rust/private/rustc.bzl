@@ -2046,7 +2046,7 @@ def setup_zself_profile(ctx, crate_info):
     Returns:
         tuple: A tuple containing:
             - File: The declared self-profile directory, or None if disabled.
-            - list[str]: The self-profile flags to pass to rustc.
+            - list[str | (str, File)]: The self-profile flags to pass to rustc.
     """
     if not getattr(ctx.attr, "zself_profile_events", None) or UnstableSelfProfileInfo not in ctx.attr.zself_profile_events:
         return None, []
@@ -2069,7 +2069,7 @@ def setup_zself_profile(ctx, crate_info):
 
     profiling_dir = ctx.actions.declare_directory(crate_info.output.basename + "_self-profile", sibling = crate_info.output)
 
-    profiling_flags = ["-Zself-profile=%s" % profiling_dir.path]
+    profiling_flags = [("-Zself-profile=%s", profiling_dir)]
     if event_types_to_use:
         profiling_flags.append("-Zself-profile-events=%s" % event_types_to_use)
 
@@ -2229,9 +2229,6 @@ def rustc_compile(
         rust_flags = rust_flags + attr.lint_config[LintsInfo].rustc_lint_flags
         lint_files = lint_files + attr.lint_config[LintsInfo].rustc_lint_files
 
-    profiling_dir, profiling_flags = setup_zself_profile(ctx, crate_info)
-    rust_flags = rust_flags + profiling_flags
-
     # Use the same stdlib for --sysroot and -L. Otherwise rustc can select
     # different file names when a remote executor materializes symlinks.
     sysroot = None
@@ -2347,6 +2344,8 @@ def rustc_compile(
         rust_toolchain.channel != "nightly"
     )
 
+    # Only the full compile declares the profile directory.
+    profiling_dir, profiling_flags = setup_zself_profile(ctx, crate_info)
     args, env_from_args = construct_arguments(
         ctx = ctx,
         attr = attr,
@@ -2363,7 +2362,7 @@ def rustc_compile(
         linkstamp_outs = linkstamp_outs,
         ambiguous_libs = ambiguous_libs,
         output_hash = output_hash,
-        rust_flags = rust_flags,
+        rust_flags = rust_flags + profiling_flags,
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
