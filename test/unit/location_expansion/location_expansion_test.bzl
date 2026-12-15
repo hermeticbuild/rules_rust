@@ -1,9 +1,9 @@
 """Unittest to verify location expansion in rustc flags"""
 
-load("@bazel_skylib//lib:unittest.bzl", "analysistest")
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//cargo:defs.bzl", "cargo_build_script")
-load("//rust:defs.bzl", "rust_library", "rust_test")
+load("//rust:defs.bzl", "rust_common", "rust_library", "rust_test")
 load("//test/unit:common.bzl", "assert_action_mnemonic", "assert_argv_contains", "assert_env_value")
 
 def _find_action(tut, mnemonic):
@@ -43,19 +43,32 @@ def _location_expansion_rustc_env_test(ctx):
     if not action:
         fail("No Rustc action found")
 
-    # Sanity-check: `$(execpaths ...)` in `rustc_env` is expanded at
-    # analysis time and surfaces as a configuration-specific path in
-    # the env value. The build-time guard against path-mapping
-    # mismatches lives in `mylibrary_env` itself: it pulls the env
-    # path in via `include_bytes!(env!("MY_DATA"))`, so any path under
-    # `--experimental_output_paths=strip` that doesn't match the
-    # sandbox layout fails the build — see the comment in
-    # `mylibrary_env.rs`.
-    expected = "${pwd}/" + ctx.bin_dir.path + "/test/unit/location_expansion/flag_execpaths.data"
-    assert_env_value(env, action, "MY_DATA", expected)
+    # Keep the public value configured, but let each compiler bind its file.
+    path = "/test/unit/location_expansion/flag_execpaths.data"
+    asserts.equals(env, "${pwd}/" + ctx.bin_dir.path + path, tut[rust_common.crate_info].rustc_env["MY_DATA"])
+    asserts.false(env, "MY_DATA" in action.env)
+    asserts.false(env, "PAIR" in action.env)
+    assert_argv_contains(env, action, "--env-file")
+    (source,) = [arg for arg in action.argv if arg.endswith("/test/unit/location_expansion/mylibrary_env.rs")]
+    asset = "${pwd}/" + source.removesuffix("mylibrary_env.rs") + "flag_execpaths.data"
+    root_source = tut[rust_common.crate_info].rustc_env["PAIR"].partition("=")[0]
+    assert_argv_contains(env, action, "MY_DATA=" + asset)
+    assert_argv_contains(env, action, "PAIR=" + root_source + "=" + asset)
     return analysistest.end(env)
 
 location_expansion_rustc_env_test = analysistest.make(_location_expansion_rustc_env_test)
+
+def _rustc_env_fallback_test(ctx):
+    env = analysistest.begin(ctx)
+    tut = analysistest.target_under_test(env)
+    action = _find_action(tut, "Rustc")
+
+    # One unsafe value keeps the entire compilation on its original transport.
+    for key in ("MY_DATA", "OTHER"):
+        asserts.equals(env, tut[rust_common.crate_info].rustc_env[key], action.env.get(key))
+    return analysistest.end(env)
+
+rustc_env_fallback_test = analysistest.make(_rustc_env_fallback_test)
 
 def _location_expansion_build_script_env_test(ctx):
     env = analysistest.begin(ctx)
@@ -105,30 +118,62 @@ def _location_expansion_test():
         ],
     )
 
-    # A library whose location expansion lives ONLY in `rustc_env` (not
-    # in `rustc_flags`). Exercises the path-mapping interaction with
-    # rustc_env specifically.
+    # A stable stamp in a separate variable leaves the paths eligible.
     rust_library(
         name = "mylibrary_env",
         srcs = ["mylibrary_env.rs"],
         edition = "2018",
+        stamp = 1,
         rustc_env = {
             "MY_DATA": "$(execpaths :flag_generator_execpaths)",
+            "PAIR": "$(location //:version.bzl)=$(location :flag_generator_execpaths)",
+            "VERSION": "{BUILD_EMBED_LABEL}",
         },
         compile_data = [
             ":flag_generator_execpaths",
+            "//:version.bzl",
         ],
     )
 
-    # Same shape as `mylibrary_env` but built through `rust_test`, which
-    # takes a different `crate_info.rustc_env` code path — see
-    # `mytest_env.rs` for the details of why PR #4117 doesn't cover it.
+    for case, suffix in {
+        "stable": "/{STABLE_VERSION}",
+        "builtin": "/{BUILD_EMBED_LABEL}",
+        "newline": "\nline",
+        "backslashes": "\\\\",
+        "carriage_return": "\r",
+    }.items():
+        rust_library(
+            name = "env_" + case,
+            srcs = ["mylibrary_env.rs"],
+            edition = "2018",
+            stamp = 1,
+            rustc_env = {
+                "MY_DATA": "$(execpath :flag_generator_execpaths)",
+                "OTHER": "$(location :flag_generator_execpaths)" + suffix,
+            },
+            compile_data = [":flag_generator_execpaths"],
+        )
+        rustc_env_fallback_test(
+            name = "env_" + case + "_test",
+            target_under_test = ":env_" + case,
+        )
+
+    # Exercise inherited and directly authored environments independently.
+    rust_test(
+        name = "inherited_env",
+        crate = ":mylibrary_env",
+        edition = "2018",
+    )
+
     rust_test(
         name = "mytest_env",
         srcs = ["mytest_env.rs"],
         edition = "2018",
         rustc_env = {
+            # Environment keys are neither wrapper flags nor Args format strings.
+            "--NAME": "$(location :flag_generator_execpaths)",
             "MY_DATA": "$(execpaths :flag_generator_execpaths)",
+            "P%S": "$(location :flag_generator_execpaths)",
         },
         compile_data = [
             ":flag_generator_execpaths",
@@ -173,6 +218,13 @@ def location_expansion_test_suite(name):
         tests = [
             ":location_expansion_rustc_flags_test",
             ":location_expansion_rustc_env_test",
+            ":env_stable_test",
+            ":env_builtin_test",
+            ":env_newline_test",
+            ":env_backslashes_test",
+            ":env_carriage_return_test",
             ":location_expansion_build_script_env_test",
+            ":inherited_env",
+            ":mytest_env",
         ],
     )

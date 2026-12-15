@@ -81,8 +81,15 @@ def _emit(args, tokens, prefix = ""):
     """Emit one argument, keeping directory artifacts intact."""
     args.add_joined([prefix] + tokens if prefix else tokens, join_with = "", expand_directories = False)
 
+def _matches_generated_value(tokens, value):
+    """Check a configured value without retaining an extra expanded string."""
+    if not any([type(t) == "File" and not t.is_source for t in tokens]):
+        return False
+    return value == "".join([t.path if type(t) == "File" else t for t in tokens])
+
 location_expansion = struct(
     has_location_expansion = _has_location_expansion,
     make = _make,
     emit = _emit,
+    matches_generated_value = _matches_generated_value,
 )

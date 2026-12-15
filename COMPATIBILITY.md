@@ -45,6 +45,10 @@ with the [workspace status fix](https://github.com/bazelbuild/bazel/pull/33156)
 or a build with equivalent behavior. Otherwise Bazel can mistake the status
 filename for a configuration directory and fail to stage the action inputs.
 
+Path mapping does not support `$(BINDIR)` or `$(GENDIR)` in `rustc_flags` or
+`rustc_env`. Use `$(execpath :target)` or `$(location :target)` to refer to
+a declared input so Bazel can map its path.
+
 Support for the current Bazel rolling release is on the best effort basis. If
 the CI build of `rules_rust` against the current Bazel rolling release is green,
 it has to stay green. If the build is already red (because the new Bazel rolling
