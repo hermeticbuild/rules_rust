@@ -18,19 +18,20 @@ def _location_expansion_rustc_flags_test(ctx):
     action = tut.actions[1]
     assert_action_mnemonic(env, action, "Rustc")
 
-    # Because target `rustc_flags` use location macros, the action does
-    # not advertise `supports-path-mapping`, so file paths remain at their
-    # configuration-specific `ctx.bin_dir` locations.
-    assert_argv_contains(env, action, ctx.bin_dir.path + "/test/unit/location_expansion/mylibrary.rs")
+    # The generated flags and the staged source must use the same layout.
+    (source,) = [arg for arg in action.argv if arg.endswith("/test/unit/location_expansion/mylibrary.rs")]
 
     # All four forms must be prefixed with @${pwd}/ so that process_wrapper
     # can resolve them to absolute paths at run time. Each form references a
     # distinct generated file so every assertion targets a unique path.
-    base = "@${pwd}/" + ctx.bin_dir.path + "/test/unit/location_expansion/"
+    base = "@${pwd}/" + source.removesuffix("mylibrary.rs")
     assert_argv_contains(env, action, base + "flag_execpath.data")
     assert_argv_contains(env, action, base + "flag_execpaths.data")
     assert_argv_contains(env, action, base + "flag_location.data")
     assert_argv_contains(env, action, base + "flag_locations.data")
+    root = base[1:]
+    assert_argv_contains(env, action, '--cfg=pair="' + root + "flag_execpath.data " + root + 'flag_location.data"')
+    assert_argv_contains(env, action, '--cfg=joined="' + root + "flag_location.data:" + root + 'flag_location.data/end"')
     return analysistest.end(env)
 
 location_expansion_rustc_flags_test = analysistest.make(_location_expansion_rustc_flags_test)
@@ -78,6 +79,11 @@ def _location_expansion_test():
             newline = "unix",
         )
 
+    native.filegroup(
+        name = "pair",
+        srcs = [":flag_generator_location", ":flag_generator_execpath"],
+    )
+
     rust_library(
         name = "mylibrary",
         srcs = ["mylibrary.rs"],
@@ -87,12 +93,15 @@ def _location_expansion_test():
             "@$(execpaths :flag_generator_execpaths)",
             "@$(location :flag_generator_location)",
             "@$(locations :flag_generator_locations)",
+            '--cfg=pair="$(execpaths :pair)"',
+            '--cfg=joined="$(location :flag_generator_location):$(execpath :flag_generator_location)/end"',
         ],
         compile_data = [
             ":flag_generator_execpath",
             ":flag_generator_execpaths",
             ":flag_generator_location",
             ":flag_generator_locations",
+            ":pair",
         ],
     )
 
