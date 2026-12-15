@@ -40,6 +40,11 @@ time for migration is reduced to 2 weeks.
 `rules_rust` support the current Bazel LTS at the time of a `rules_rust`
 release.
 
+For stamped builds with `--experimental_output_paths=strip`, use Bazel 9.3.3
+with the [workspace status fix](https://github.com/bazelbuild/bazel/pull/33156)
+or a build with equivalent behavior. Otherwise Bazel can mistake the status
+filename for a configuration directory and fail to stage the action inputs.
+
 Support for the current Bazel rolling release is on the best effort basis. If
 the CI build of `rules_rust` against the current Bazel rolling release is green,
 it has to stay green. If the build is already red (because the new Bazel rolling
