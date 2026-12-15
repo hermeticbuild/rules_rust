@@ -1,6 +1,11 @@
 load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:defs.bzl", "rust_test")
 
+exports_files(
+    ["data.txt"],
+    visibility = ["//cargo/tests/cargo_build_script/runfiles:__pkg__"],
+)
+
 cargo_build_script(
     name = "build_rs",
     srcs = ["build.rs"],
