@@ -2467,6 +2467,7 @@ def rustc_compile(
             mnemonic = "RustStampEnv",
             progress_message = "Resolving Rust stamp environment %{label}",
             toolchain = toolchain,
+            execution_requirements = {"supports-path-mapping": ""},
         )
 
         # Bazel ignores volatile status changes in its local incremental cache.

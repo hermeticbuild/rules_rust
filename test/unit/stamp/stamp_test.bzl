@@ -29,6 +29,7 @@ def _assert_stamped(env, target, action):
     resolvers = [a for a in target.actions if a.mnemonic == "RustStampEnv"]
     asserts.equals(env, 1, len(resolvers))
     assert_argv_contains(env, resolvers[0], "--stable-status-file")
+    assert_argv_contains(env, resolvers[0], "bazel-out/stable-status.txt")
     assert_argv_contains_not(env, resolvers[0], "--volatile-status-file")
     compile_inputs = [file.path for file in action.inputs.to_list()]
     resolver_inputs = [file.path for file in resolvers[0].inputs.to_list()]
