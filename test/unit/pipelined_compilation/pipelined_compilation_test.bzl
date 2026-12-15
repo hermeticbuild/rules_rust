@@ -5,7 +5,7 @@ load("//rust:defs.bzl", "rust_binary", "rust_common", "rust_library", "rust_proc
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:rust.bzl", "rust_library_without_process_wrapper")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix_not", "assert_env_value")
 load(":wrap.bzl", "wrap")
 
 ENABLE_PIPELINING = {
@@ -41,6 +41,15 @@ def _second_lib_test_impl(ctx):
 
     # RustcMetadata must use -Zno-codegen to produce a hollow rlib
     assert_argv_contains(env, metadata_action, "-Zno-codegen")
+
+    # Only the full compile owns the profile directory. Both paths must
+    # use the same output layout, including under path mapping.
+    profile = tut[OutputGroupInfo].self_profile.to_list()[0]
+    asserts.true(env, profile in rlib_action.outputs.to_list())
+    out_dir = [arg.removeprefix("--out-dir=") for arg in rlib_action.argv if arg.startswith("--out-dir=")][0]
+    assert_argv_contains(env, rlib_action, "-Zself-profile=" + out_dir + "/" + profile.basename)
+    assert_argv_contains(env, rlib_action, "-Zself-profile-events=all")
+    assert_argv_contains_prefix_not(env, metadata_action, "-Zself-profile")
 
     # The metadata action outputs a hollow .rlib (_meta.rlib), the full action a normal .rlib
     path = rlib_action.outputs.to_list()[0].path
@@ -94,7 +103,43 @@ def _bin_test_impl(ctx):
     return analysistest.end(env)
 
 bin_test = analysistest.make(_bin_test_impl, config_settings = ENABLE_PIPELINING)
-second_lib_test = analysistest.make(_second_lib_test_impl, config_settings = ENABLE_PIPELINING)
+second_lib_test = analysistest.make(
+    _second_lib_test_impl,
+    config_settings = ENABLE_PIPELINING | {
+        str(Label("//rust/settings:zself_profile_events")): ["//test/unit/pipelined_compilation:second@all"],
+    },
+)
+
+def _enable_pipelining_impl(_settings, _attr):
+    return ENABLE_PIPELINING
+
+_enable_pipelining = transition(
+    implementation = _enable_pipelining_impl,
+    inputs = [],
+    outputs = ENABLE_PIPELINING.keys(),
+)
+
+# Run the same graph as the analysis tests. The binary must link the full
+# first crate even though second compiled against its hollow rlib.
+def _pipelined_binary_test_impl(ctx):
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = executable, target_file = ctx.executable.binary, is_executable = True)
+    return [DefaultInfo(
+        executable = executable,
+        runfiles = ctx.attr.binary[DefaultInfo].default_runfiles,
+    )]
+
+_pipelined_binary_test = rule(
+    implementation = _pipelined_binary_test_impl,
+    attrs = {
+        "binary": attr.label(executable = True, cfg = "target", mandatory = True),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+    cfg = _enable_pipelining,
+    test = True,
+)
 
 _GUARDRAIL_ATTRS = {
     "expect_injected_allow_features": attr.bool(default = False),
@@ -172,6 +217,7 @@ def _pipelined_compilation_test():
         name = "second",
         edition = "2021",
         srcs = ["second.rs"],
+        zself_profile_events = "//rust/settings:zself_profile_events",
         deps = [":first"],
         proc_macro_deps = [":my_macro"],
     )
@@ -192,6 +238,11 @@ def _pipelined_compilation_test():
     bin_test(
         name = "bin_test",
         target_under_test = ":bin",
+        target_compatible_with = _NO_WINDOWS,
+    )
+    _pipelined_binary_test(
+        name = "pipelined_binary_test",
+        binary = "bin",
         target_compatible_with = _NO_WINDOWS,
     )
 
@@ -269,6 +320,7 @@ def _pipelined_compilation_test():
     return [
         ":second_lib_test",
         ":bin_test",
+        ":pipelined_binary_test",
         ":guardrail_baseline_test",
         ":guardrail_user_env_optout_test",
         ":guardrail_user_flag_optout_test",
