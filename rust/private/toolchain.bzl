@@ -663,7 +663,7 @@ def _rust_toolchain_impl(ctx):
         extra_rustc_flags = expanded_extra_rustc_flags,
         extra_rustc_flags_for_crate_types = ctx.attr.extra_rustc_flags_for_crate_types,
         extra_exec_rustc_flags = expanded_extra_exec_rustc_flags,
-        process_wrapper = ctx.executable.process_wrapper if ctx.attr.process_wrapper else None,
+        process_wrapper = ctx.attr.process_wrapper[DefaultInfo].files_to_run,
         per_crate_rustc_flags = ctx.attr.per_crate_rustc_flags,
         sysroot = sysroot_path,
         sysroot_anchor = sysroot.sysroot_anchor,
