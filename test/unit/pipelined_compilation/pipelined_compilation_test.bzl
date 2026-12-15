@@ -5,7 +5,7 @@ load("//rust:defs.bzl", "rust_binary", "rust_common", "rust_library", "rust_proc
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:rust.bzl", "rust_library_without_process_wrapper")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix_not", "assert_env_value")
 load(":wrap.bzl", "wrap")
 
 ENABLE_PIPELINING = {
@@ -41,6 +41,15 @@ def _second_lib_test_impl(ctx):
 
     # RustcMetadata must use -Zno-codegen to produce a hollow rlib
     assert_argv_contains(env, metadata_action, "-Zno-codegen")
+
+    # Only the full compile owns the profile directory. Both paths must
+    # use the same output layout, including under path mapping.
+    profile = tut[OutputGroupInfo].self_profile.to_list()[0]
+    asserts.true(env, profile in rlib_action.outputs.to_list())
+    out_dir = [arg.removeprefix("--out-dir=") for arg in rlib_action.argv if arg.startswith("--out-dir=")][0]
+    assert_argv_contains(env, rlib_action, "-Zself-profile=" + out_dir + "/" + profile.basename)
+    assert_argv_contains(env, rlib_action, "-Zself-profile-events=all")
+    assert_argv_contains_prefix_not(env, metadata_action, "-Zself-profile")
 
     # The metadata action outputs a hollow .rlib (_meta.rlib), the full action a normal .rlib
     path = rlib_action.outputs.to_list()[0].path
@@ -94,7 +103,12 @@ def _bin_test_impl(ctx):
     return analysistest.end(env)
 
 bin_test = analysistest.make(_bin_test_impl, config_settings = ENABLE_PIPELINING)
-second_lib_test = analysistest.make(_second_lib_test_impl, config_settings = ENABLE_PIPELINING)
+second_lib_test = analysistest.make(
+    _second_lib_test_impl,
+    config_settings = ENABLE_PIPELINING | {
+        str(Label("//rust/settings:zself_profile_events")): ["//test/unit/pipelined_compilation:second@all"],
+    },
+)
 
 def _enable_pipelining_impl(_settings, _attr):
     return ENABLE_PIPELINING
@@ -203,6 +217,7 @@ def _pipelined_compilation_test():
         name = "second",
         edition = "2021",
         srcs = ["second.rs"],
+        zself_profile_events = "//rust/settings:zself_profile_events",
         deps = [":first"],
         proc_macro_deps = [":my_macro"],
     )
