@@ -2081,6 +2081,7 @@ def rustc_compile(
         attr,
         rust_toolchain,
         tool_file,
+        allow_path_mapping = False,
         rust_flags = [],
         output_hash = None,
         force_all_deps_direct = False,
@@ -2106,6 +2107,7 @@ def rustc_compile(
         attr (struct): Attributes to use for the rust compile action
         rust_toolchain (rust_toolchain): The current `rust_toolchain`
         tool_file (File): The rustc-like executable to invoke.
+        allow_path_mapping (bool): Whether the caller supports mapped compiler paths.
         output_hash (str, optional): The hashed path of the crate root. Defaults to None.
         rust_flags (list, optional): Additional flags to pass to rustc. Defaults to [].
         force_all_deps_direct (bool, optional): (deprecated) Whether to pass the transitive rlibs with --extern
@@ -2538,7 +2540,12 @@ def rustc_compile(
             expand_directories = False,
         )
 
-        # Run as normal
+        # Opt the full and hollow rlibs in together. Bazel cannot rewrite
+        # paths embedded in environment or flag files.
+        execution_requirements = {}
+        if allow_path_mapping and args.supports_path_mapping and not build_env_files and not build_flags_files:
+            execution_requirements["supports-path-mapping"] = ""
+
         ctx.actions.run(
             executable = process_wrapper,
             inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
@@ -2549,7 +2556,7 @@ def rustc_compile(
             progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+            execution_requirements = execution_requirements,
         )
         if args_metadata:
             ctx.actions.run(
@@ -2561,7 +2568,7 @@ def rustc_compile(
                 mnemonic = metadata_mnemonic,
                 progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
-                # execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
+                execution_requirements = execution_requirements,
             )
     else:
         # Run without process_wrapper
@@ -2900,6 +2907,7 @@ def rustc_compile_action(
         ctx,
         attr,
         toolchain,
+        allow_path_mapping = False,
         rust_flags = [],
         output_hash = None,
         force_all_deps_direct = False,
@@ -2915,6 +2923,7 @@ def rustc_compile_action(
         attr = attr,
         rust_toolchain = toolchain,
         tool_file = toolchain.rustc,
+        allow_path_mapping = allow_path_mapping,
         rust_flags = rust_flags,
         output_hash = output_hash,
         force_all_deps_direct = force_all_deps_direct,
