@@ -48,8 +48,18 @@ filename for a configuration directory and fail to stage the action inputs.
 With `--experimental_output_paths=strip`, Bazel can map paths when compiling
 Rust libraries. Libraries with generated or staged crate roots keep distinct
 crate identities across configurations, which can limit cache reuse.
-Libraries using location expressions or reading environment or flag files
-keep their configured paths.
+
+In `rustc_flags`, Bazel can map declared inputs referenced by
+`$(execpath :target)`, `$(location :target)` and their plural forms.
+For example, `@$(execpath :flags)` maps the path to a generated response
+file. Bazel does not rewrite paths inside that file. If a response file
+contains a configured path such as `@bazel-out/<config>/bin/inner.args`,
+pass `@$(execpath :inner)` directly in `rustc_flags` instead.
+
+Libraries keep their configured paths when a flag location cannot be
+matched to a declared file, when `rustc_env` contains a location expression,
+or when the wrapper reads environment or flag files via `--env-file`
+or `--arg-file`.
 
 With pipelining enabled, an input can collide with only one of the library's
 two outputs after path mapping. Bazel may then map only one compilation,
