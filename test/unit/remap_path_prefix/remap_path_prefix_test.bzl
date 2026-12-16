@@ -48,9 +48,12 @@ _subst_flags_test = analysistest.make(_subst_flags_test_impl)
 def _assert_working_dir_output_check(env, target):
     action = [action for action in target.actions if action.mnemonic == "Rustc"][0]
     artifact = target[DefaultInfo].files.to_list()[0]
+
+    # The wrapper must check the file in rustc's potentially mapped output directory.
+    out_dir = [arg.removeprefix("--out-dir=") for arg in action.argv if arg.startswith("--out-dir=")][0]
     assert_list_contains_adjacent_elements(env, action.argv, [
         "--check-output-for-working-dir",
-        artifact.path,
+        out_dir + "/" + artifact.basename,
     ])
 
 def _working_dir_output_check_test_impl(ctx):
