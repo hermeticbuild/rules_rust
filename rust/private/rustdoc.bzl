@@ -185,7 +185,6 @@ def rustdoc_compile_action(
         env = env,
         arguments = args.all,
         process_wrapper_flags = args.process_wrapper_flags,
-        supports_path_mapping = args.supports_path_mapping,
         tools = [rustdoc_toolchain.rustdoc],
     )
 
@@ -280,7 +279,6 @@ def _rust_doc_impl(ctx):
         arguments = action.arguments,
         tools = action.tools,
         toolchain = Label("//rust:toolchain_type"),
-        # execution_requirements = {"supports-path-mapping": ""} if action.supports_path_mapping else None,
     )
 
     # This rule does nothing without a single-file output, though the directory should've sufficed.
