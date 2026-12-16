@@ -107,6 +107,17 @@ def _forwarded_rustc_lib_test_impl(ctx):
     )
     return analysistest.end(env)
 
+def _tool_runfiles_sysroot_once_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    all_files = target[platform_common.ToolchainInfo].all_files.to_list()
+    asserts.equals(
+        env,
+        ["%s/%s/defs.bzl" % (target.label.package, target.label.name)],
+        [file.short_path for file in all_files if file.basename == "defs.bzl"],
+    )
+    return analysistest.end(env)
+
 def _compile_tool_inputs_test_impl(ctx):
     env = analysistest.begin(ctx)
     rustc_actions = analysistest.target_actions(env)
@@ -123,6 +134,7 @@ def _compile_tool_inputs_test_impl(ctx):
     return analysistest.end(env)
 
 forwarded_rustc_lib_test = analysistest.make(_forwarded_rustc_lib_test_impl)
+tool_runfiles_sysroot_once_test = analysistest.make(_tool_runfiles_sysroot_once_test_impl)
 compile_tool_inputs_test = analysistest.make(
     _compile_tool_inputs_test_impl,
     config_settings = {
@@ -201,6 +213,29 @@ def _define_test_targets():
         name = "rust_triple_toolchain",
         binary_ext = "",
         clippy_driver = ":mock_clippy",
+        dylib_ext = ".so",
+        exec_triple = "x86_64-unknown-none",
+        linker = ":mock_rust_lld",
+        process_wrapper = "//util/process_wrapper:bootstrap_process_wrapper",
+        rust_doc = ":mock_rustdoc",
+        rust_std = ":std_libs",
+        rustc = ":mock_rustc",
+        rustc_lib = ":forwarded_rustc_lib",
+        staticlib_ext = ".a",
+        stdlib_linkflags = [],
+        target_triple = "toolchain-test-triple",
+    )
+
+    native.filegroup(
+        name = "mock_clippy_with_rustc_lib",
+        srcs = [":mock_clippy_bin"],
+        data = [":forwarded_rustc_lib"],
+    )
+
+    rust_toolchain(
+        name = "rust_tool_runfiles_toolchain",
+        binary_ext = "",
+        clippy_driver = ":mock_clippy_with_rustc_lib",
         dylib_ext = ".so",
         exec_triple = "x86_64-unknown-none",
         linker = ":mock_rust_lld",
@@ -352,6 +387,11 @@ def toolchain_test_suite(name):
         target_under_test = ":rust_triple_toolchain",
     )
 
+    tool_runfiles_sysroot_once_test(
+        name = "tool_runfiles_sysroot_once_test",
+        target_under_test = ":rust_tool_runfiles_toolchain",
+    )
+
     compile_tool_inputs_test(
         name = "compile_tool_inputs_test",
         target_under_test = ":compile_tool_inputs_library",
@@ -368,6 +408,7 @@ def toolchain_test_suite(name):
             ":toolchain_uses_custom_lto_flag_test",
             ":std_libs_support_srcs_outside_package_test",
             ":forwarded_rustc_lib_test",
+            ":tool_runfiles_sysroot_once_test",
             ":compile_tool_inputs_test",
         ],
     )
