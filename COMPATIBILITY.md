@@ -45,10 +45,19 @@ with the [workspace status fix](https://github.com/bazelbuild/bazel/pull/33156)
 or a build with equivalent behavior. Otherwise Bazel can mistake the status
 filename for a configuration directory and fail to stage the action inputs.
 
-With `--experimental_output_paths=strip`, Rust libraries can reuse compiler
-outputs across configurations. Libraries with generated or staged crate
-roots, location expressions, or environment or flag files keep their
-configured paths.
+With `--experimental_output_paths=strip`, Bazel can map paths when compiling
+Rust libraries. Libraries with generated or staged crate roots keep distinct
+crate identities across configurations, which can limit cache reuse.
+Libraries using location expressions or reading environment or flag files
+keep their configured paths.
+
+With pipelining enabled, an input can collide with only one of the library's
+two outputs after path mapping. Bazel may then map only one compilation,
+giving rustc different paths for the same generated or staged source. If
+this causes `E0460` (for example, "found possibly newer version of crate
+`leaf` which `middle` depends on"), set `disable_pipelining = True` on
+the `rust_library` for `leaf`. Its dependents will use the full library
+for both compilation and linking.
 
 Path mapping does not support `$(BINDIR)` or `$(GENDIR)` in `rustc_flags` or
 `rustc_env`. Use `$(execpath :target)` or `$(location :target)` to refer to
