@@ -3,16 +3,13 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 
 # buildifier: disable=bzl-visibility
-load("//rust/private:rustc.bzl", "portable_link_flags", "symlink_for_ambiguous_lib")
+load("//rust/private:rustc.bzl", "portable_link_flags")
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:utils.bzl", "determine_lib_name", "get_lib_name_default", "get_lib_name_for_windows")
 
 # buildifier: disable=provider-params
-LinkFlagsInfo = provider(fields = {"flags": "List[str]"})
-
-# buildifier: disable=provider-params
-SymlinkInfo = provider(fields = {"symlink": "File"})
+LinkFlagsInfo = provider(fields = {"archive": "File", "flags": "List[str]"})
 
 def _portable_link_flags_probe_impl(ctx):
     lib_artifact = ctx.actions.declare_file(ctx.attr.lib_basename)
@@ -28,15 +25,14 @@ def _portable_link_flags_probe_impl(ctx):
     get_lib_name = get_lib_name_for_windows if ctx.attr.flavor_msvc else get_lib_name_default
     flags = portable_link_flags(
         lib = library_to_link,
-        use_pic = False,
-        ambiguous_libs = {},
+        artifact = lib_artifact,
+        bundle_static = False,
         get_lib_name = get_lib_name,
-        flavor_msvc = ctx.attr.flavor_msvc,
     )
 
     return [
         DefaultInfo(files = depset([])),
-        LinkFlagsInfo(flags = flags),
+        LinkFlagsInfo(archive = lib_artifact, flags = flags),
     ]
 
 portable_link_flags_probe = rule(
@@ -47,83 +43,18 @@ portable_link_flags_probe = rule(
     },
 )
 
-def _symlink_probe_impl(ctx):
-    lib_artifact = ctx.actions.declare_file(ctx.attr.lib_basename)
-    ctx.actions.write(lib_artifact, "", is_executable = False)
-    crate_output = ctx.actions.declare_file("crate.rlib")
-    ctx.actions.write(crate_output, "", is_executable = False)
-    symlink = symlink_for_ambiguous_lib(
-        ctx.actions,
-        toolchain = struct(target_abi = ctx.attr.target_abi),
-        crate_info = struct(output = crate_output),
-        lib = lib_artifact,
-    )
-
-    return [
-        SymlinkInfo(symlink = symlink),
-        DefaultInfo(files = depset([symlink])),
-    ]
-
-symlink_probe = rule(
-    implementation = _symlink_probe_impl,
-    attrs = {
-        "lib_basename": attr.string(mandatory = True),
-        "target_abi": attr.string(mandatory = True),
-    },
-)
-
-def _portable_link_flags_windows_gnu_test_impl(ctx):
+def _portable_link_flags_windows_test_impl(ctx):
     env = analysistest.begin(ctx)
-    flags = analysistest.target_under_test(env)[LinkFlagsInfo].flags
+    actual = analysistest.target_under_test(env)[LinkFlagsInfo]
 
     asserts.equals(
         env,
-        ["-lstatic=foo.dll", "-Clink-arg=-lfoo.dll"],
-        flags,
+        ["-llink-arg=" + actual.archive.path, "-Clink-arg=" + actual.archive.path],
+        actual.flags,
     )
     return analysistest.end(env)
 
-portable_link_flags_windows_gnu_test = analysistest.make(
-    _portable_link_flags_windows_gnu_test_impl,
-)
-
-def _portable_link_flags_windows_msvc_test_impl(ctx):
-    env = analysistest.begin(ctx)
-    flags = analysistest.target_under_test(env)[LinkFlagsInfo].flags
-
-    asserts.equals(
-        env,
-        ["-lstatic=libfoo.dll", "-Clink-arg=libfoo.dll.lib"],
-        flags,
-    )
-    return analysistest.end(env)
-
-portable_link_flags_windows_msvc_test = analysistest.make(
-    _portable_link_flags_windows_msvc_test_impl,
-)
-
-def _symlink_name_windows_gnu_test_impl(ctx):
-    env = analysistest.begin(ctx)
-    symlink = analysistest.target_under_test(env)[SymlinkInfo].symlink
-
-    asserts.true(env, symlink.basename.startswith("libfoo.dll-"))
-    asserts.true(env, symlink.basename.endswith(".a"))
-    asserts.false(env, symlink.basename.startswith("liblib"))
-
-    return analysistest.end(env)
-
-symlink_name_windows_gnu_test = analysistest.make(_symlink_name_windows_gnu_test_impl)
-
-def _symlink_name_windows_msvc_test_impl(ctx):
-    env = analysistest.begin(ctx)
-    symlink = analysistest.target_under_test(env)[SymlinkInfo].symlink
-
-    asserts.true(env, symlink.basename.startswith("native_dep-"))
-    asserts.true(env, symlink.basename.endswith(".lib"))
-
-    return analysistest.end(env)
-
-symlink_name_windows_msvc_test = analysistest.make(_symlink_name_windows_msvc_test_impl)
+portable_link_flags_windows_test = analysistest.make(_portable_link_flags_windows_test_impl)
 
 def _windows_toolchain(abi, staticlib_ext):
     return struct(
@@ -203,17 +134,6 @@ def _define_targets():
         lib_basename = "libfoo.dll.lib",
     )
 
-    symlink_probe(
-        name = "symlink_windows_gnu_probe",
-        lib_basename = "libfoo.dll.a",
-        target_abi = "gnu",
-    )
-    symlink_probe(
-        name = "symlink_windows_msvc_probe",
-        lib_basename = "native_dep.lib",
-        target_abi = "msvc",
-    )
-
 def windows_lib_name_test_suite(name):
     """Entry-point macro for Windows library naming tests.
 
@@ -222,21 +142,13 @@ def windows_lib_name_test_suite(name):
     """
     _define_targets()
 
-    portable_link_flags_windows_gnu_test(
+    portable_link_flags_windows_test(
         name = "portable_link_flags_windows_gnu_test",
         target_under_test = ":portable_link_flags_windows_gnu_probe",
     )
-    portable_link_flags_windows_msvc_test(
+    portable_link_flags_windows_test(
         name = "portable_link_flags_windows_msvc_test",
         target_under_test = ":portable_link_flags_windows_msvc_probe",
-    )
-    symlink_name_windows_gnu_test(
-        name = "symlink_name_windows_gnu_test",
-        target_under_test = ":symlink_windows_gnu_probe",
-    )
-    symlink_name_windows_msvc_test(
-        name = "symlink_name_windows_msvc_test",
-        target_under_test = ":symlink_windows_msvc_probe",
     )
     staticlib_name_windows_gnu_test(
         name = "staticlib_name_windows_gnu_test",
@@ -255,8 +167,6 @@ def windows_lib_name_test_suite(name):
         tests = [
             ":portable_link_flags_windows_gnu_test",
             ":portable_link_flags_windows_msvc_test",
-            ":symlink_name_windows_gnu_test",
-            ":symlink_name_windows_msvc_test",
             ":staticlib_name_windows_gnu_test",
             ":staticlib_name_windows_gnullvm_test",
             ":staticlib_name_windows_msvc_test",

@@ -1,33 +1,19 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
-# Local-only validation target for the -Zallow-features= guardrail that
-# rules_rust auto-injects when `pipelined_compilation` is enabled on a
-# stable/beta toolchain. The source uses an unstable feature gate
-# (`#![feature(trait_alias)]`), which rustc must reject with error E0725
-# ("the feature ... is not in the list of allowed features") when the
-# guardrail is in effect.
-#
-# Tagged "manual" so it is skipped by `:all` / `...` wildcards. Build it
-# explicitly to verify the guardrail:
-#
-#     bazel build --@rules_rust//rust/settings:pipelined_compilation \
-#                 //test/pipelining_bootstrap_gate:unstable
-#
-# Expected on stable/beta toolchains: build fails with rustc error E0725
-# referencing `trait_alias`. On nightly toolchains, the guardrail is skipped
-# and the build succeeds.
-#
-# To verify the escape hatch works, supply your own bootstrap + allow-list:
-#
-#     bazel build --@rules_rust//rust/settings:pipelined_compilation \
-#                 --@rules_rust//rust/settings:extra_rustc_env=RUSTC_BOOTSTRAP=1 \
-#                 --@rules_rust//rust/settings:extra_rustc_flag=-Zallow-features=trait_alias \
-#                 //test/pipelining_bootstrap_gate:unstable
-#
-# Expected: the build succeeds.
+# Manual compiler probes: :unstable must fail with E0725; :allowed must build.
+# The same explicit feature policy applies to full and hollow rlib actions.
 rust_library(
     name = "unstable",
     srcs = ["unstable.rs"],
     edition = "2021",
+    rustc_flags = ["-Zallow-features="],
+    tags = ["manual"],
+)
+
+rust_library(
+    name = "allowed",
+    srcs = ["unstable.rs"],
+    edition = "2021",
+    rustc_flags = ["-Zallow-features=trait_alias"],
     tags = ["manual"],
 )

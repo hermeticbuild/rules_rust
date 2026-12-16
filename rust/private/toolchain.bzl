@@ -343,9 +343,6 @@ def _generate_sysroot(
 def _experimental_use_cc_common_link(ctx):
     return ctx.attr.experimental_use_cc_common_link[BuildSettingInfo].value
 
-def _require_explicit_unstable_features(ctx):
-    return ctx.attr.require_explicit_unstable_features[BuildSettingInfo].value
-
 _DIGITS = "0123456789"
 
 def _is_semver_string(version):
@@ -677,7 +674,6 @@ def _rust_toolchain_impl(ctx):
         target_triple = target_triple,
         version = ctx.attr.version,
         version_semver = version_semver,
-        require_explicit_unstable_features = _require_explicit_unstable_features(ctx),
 
         # Experimental and incompatible flags
         _rename_first_party_crates = rename_first_party_crates,
@@ -893,13 +889,6 @@ rust_toolchain = rule(
             allow_single_file = True,
             cfg = "exec",
             mandatory = True,
-        ),
-        "require_explicit_unstable_features": attr.label(
-            default = Label(
-                "//rust/settings:require_explicit_unstable_features",
-            ),
-            doc = ("Label to a boolean build setting that controls whether all uses of unstable " +
-                   "Rust features must be explicitly opted in to using `-Zallow-features=...`."),
         ),
         "rust_doc": attr.label(
             doc = (

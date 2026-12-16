@@ -27,14 +27,26 @@ def _dependency_linkopts_are_propagated_test_impl(ctx):
     tut = analysistest.target_under_test(env)
     link_action = [action for action in tut.actions if action.mnemonic == "Rustc"][0]
 
-    pic_suffix = _get_pic_suffix(ctx)
+    archives = [
+        file
+        for file in link_action.inputs.to_list()
+        if file.basename in ("libfoo_with_linkopts.a", "libfoo_with_linkopts.pic.a", "libfoo_with_linkopts.lib", "foo_with_linkopts.lib")
+    ]
+    asserts.equals(env, 1, len(archives))
+    if not archives:
+        return analysistest.end(env)
+    prefix = "-llink-arg="
+    paths = [arg[len(prefix):] for arg in link_action.argv if arg.startswith(prefix) and arg.endswith("/" + archives[0].basename)]
+    asserts.equals(env, 1, len(paths))
+    if not paths:
+        return analysistest.end(env)
 
     # Expect a library's own linkopts to come after the flags we create to link them.
     # This is required, because linkopts are ordered and the linker will only apply later ones when resolving symbols required for earlier ones.
     # This means that if one of our transitive deps has a linkopt like `-lfoo`, the dep will see the symbols of foo at link time.
     _assert_contains_in_order(env, link_action.argv, [
-        "-lstatic=foo_with_linkopts{}".format(pic_suffix),
-        "-Clink-arg=-lfoo_with_linkopts{}".format(pic_suffix),
+        prefix + paths[0],
+        "-Clink-arg=" + paths[0],
         "--codegen=link-arg=-L/doesnotexist",
     ])
     return analysistest.end(env)
@@ -52,16 +64,6 @@ def _staticlib_dependency_nonstatic_inputs_are_propagated_test_impl(ctx):
     asserts.false(env, _contains_input(link_action.inputs, lib_name))
 
     return analysistest.end(env)
-
-def _get_pic_suffix(ctx):
-    # cc_library only produces .pic.a artifacts on linux-ish platforms in opt mode
-    # (mac/win produce a single variant regardless of mode). Mirrors the same logic
-    # in native_deps_test.bzl.
-    if ctx.target_platform_has_constraint(ctx.attr._macos_constraint[platform_common.ConstraintValueInfo]):
-        return ""
-    if ctx.target_platform_has_constraint(ctx.attr._windows_constraint[platform_common.ConstraintValueInfo]):
-        return ""
-    return ".pic" if ctx.var["COMPILATION_MODE"] == "opt" else ""
 
 def _assert_contains_input(env, inputs, name):
     if _contains_input(inputs, name):
@@ -103,13 +105,7 @@ shared_lib_is_propagated_test = analysistest.make(
     },
 )
 
-dependency_linkopts_are_propagated_test = analysistest.make(
-    _dependency_linkopts_are_propagated_test_impl,
-    attrs = {
-        "_macos_constraint": attr.label(default = Label("@platforms//os:macos")),
-        "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
-    },
-)
+dependency_linkopts_are_propagated_test = analysistest.make(_dependency_linkopts_are_propagated_test_impl)
 
 staticlib_dependency_nonstatic_inputs_are_propagated_test = analysistest.make(
     _staticlib_dependency_nonstatic_inputs_are_propagated_test_impl,
