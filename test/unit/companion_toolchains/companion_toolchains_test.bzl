@@ -464,6 +464,43 @@ def _derived_sysroot_layout_test_impl(ctx):
 
 derived_sysroot_layout_test = analysistest.make(_derived_sysroot_layout_test_impl)
 
+def _tool_runfiles_sysroot_once_test_impl(ctx):
+    """A tool whose runfiles carry `rustc_lib` stages those libraries only through the derived sysroot."""
+    env = analysistest.begin(ctx)
+    toolchain = analysistest.target_under_test(env)[platform_common.ToolchainInfo]
+    outside = [
+        file.path
+        for file in toolchain.all_files.to_list()
+        if "rustc_driver" in file.basename and not file.path.startswith(toolchain.sysroot + "/")
+    ]
+    asserts.equals(env, [], outside, "`all_files` should list `librustc_driver` only under {}".format(toolchain.sysroot))
+    return analysistest.end(env)
+
+tool_runfiles_sysroot_once_test = analysistest.make(_tool_runfiles_sysroot_once_test_impl)
+
+def _define_companions_with_rustc_lib_runfiles():
+    """Companion toolchains whose tools carry the distribution's `rustc_lib` as runfiles."""
+    dist = "@rules_rust_test_symlinked_rust//nested/dist"
+    for tool in ("clippy_driver", "rustdoc"):
+        native.filegroup(
+            name = "{}_with_rustc_lib".format(tool),
+            srcs = [dist + ":" + tool],
+            data = [dist + ":rustc_lib"],
+            tags = ["manual"],
+        )
+    clippy_toolchain(
+        name = "rustc_lib_runfiles_clippy_toolchain",
+        clippy_driver = ":clippy_driver_with_rustc_lib",
+        rust_toolchain = ":symlinked_distribution_rust_toolchain",
+        tags = ["manual"],
+    )
+    rustdoc_toolchain(
+        name = "rustc_lib_runfiles_rustdoc_toolchain",
+        rust_toolchain = ":symlinked_distribution_rust_toolchain",
+        rustdoc = ":rustdoc_with_rustc_lib",
+        tags = ["manual"],
+    )
+
 def companion_toolchains_test_suite(name):
     """Entry-point macro called from the BUILD file.
 
@@ -520,6 +557,13 @@ def companion_toolchains_test_suite(name):
 
     _define_flagged_companions()
     _define_untied_companions()
+    _define_companions_with_rustc_lib_runfiles()
+
+    for tool in ("clippy", "rustdoc"):
+        tool_runfiles_sysroot_once_test(
+            name = "{}_tool_runfiles_sysroot_once_test".format(tool),
+            target_under_test = ":rustc_lib_runfiles_{}_toolchain".format(tool),
+        )
 
     for tool in ("rustdoc", "clippy"):
         companion_fails_test(
@@ -615,5 +659,7 @@ def companion_toolchains_test_suite(name):
             ":other_release_clippy_toolchain_fails_test",
             ":doubly_tied_rustdoc_toolchain_fails_test",
             ":doubly_tied_clippy_toolchain_fails_test",
+            ":clippy_tool_runfiles_sysroot_once_test",
+            ":rustdoc_tool_runfiles_sysroot_once_test",
         ],
     )
