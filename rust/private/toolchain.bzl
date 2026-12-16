@@ -716,7 +716,11 @@ rust_toolchain = rule(
             mandatory = True,
         ),
         "bootstrapping": attr.bool(
-            doc = "Internal attribute, set when bootstrapping process_wrapper. Do not use.",
+            doc = (
+                "Whether this toolchain builds the process wrapper. Set it, together with " +
+                "`process_wrapper = \"@rules_rust//util/process_wrapper:bootstrap_process_wrapper\"`, on a " +
+                "toolchain registered for `@rules_rust//rust:bootstrap_toolchain_type`."
+            ),
         ),
         "cargo": attr.label(
             doc = (

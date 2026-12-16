@@ -297,20 +297,32 @@ def _rust_allocator_libraries_impl(ctx):
 
     return providers
 
+_RUST_ALLOCATOR_LIBRARIES_ATTRS = {
+    "allocator_library": attr.label(
+        doc = "An optional library to provide when a default rust allocator is used.",
+        providers = [AllocatorLibrariesImplInfo],
+    ),
+    "global_allocator_library": attr.label(
+        doc = "An optional library to provide when a global Rust allocator is used.",
+        providers = [AllocatorLibrariesImplInfo],
+    ),
+}
+
 rust_allocator_libraries = rule(
     implementation = _rust_allocator_libraries_impl,
     provides = [AllocatorLibrariesInfo],
-    attrs = {
-        "allocator_library": attr.label(
-            doc = "An optional library to provide when a default rust allocator is used.",
-            providers = [AllocatorLibrariesImplInfo],
-        ),
-        "global_allocator_library": attr.label(
-            doc = "An optional library to provide when a global Rust allocator is used.",
-            providers = [AllocatorLibrariesImplInfo],
-        ),
-    },
+    attrs = _RUST_ALLOCATOR_LIBRARIES_ATTRS,
     toolchains = [
         str(Label("//rust:toolchain_type")),
+    ] + use_cc_toolchain(mandatory = False),
+)
+
+rust_allocator_libraries_without_process_wrapper = rule(
+    implementation = _rust_allocator_libraries_impl,
+    doc = "A variant of `rust_allocator_libraries` that resolves the bootstrap Rust toolchain.",
+    provides = [AllocatorLibrariesInfo],
+    attrs = _RUST_ALLOCATOR_LIBRARIES_ATTRS,
+    toolchains = [
+        str(Label("//rust:bootstrap_toolchain_type")),
     ] + use_cc_toolchain(mandatory = False),
 )

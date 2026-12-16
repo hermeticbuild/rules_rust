@@ -66,6 +66,9 @@ def find_toolchain(ctx):
     Returns:
         rust_toolchain: A Rust toolchain context.
     """
+    bootstrap_toolchain_type = Label("//rust:bootstrap_toolchain_type")
+    if bootstrap_toolchain_type in ctx.toolchains:
+        return ctx.toolchains[bootstrap_toolchain_type]
     return ctx.toolchains[Label("//rust:toolchain_type")]
 
 # A global kill switch to test without a cc toolchain present.

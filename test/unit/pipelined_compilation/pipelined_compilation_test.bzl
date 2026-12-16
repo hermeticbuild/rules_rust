@@ -373,38 +373,39 @@ def _disable_pipelining_test():
         ":rmeta_not_produced_if_pipelining_disabled_test",
     ]
 
-def _rmeta_produced_without_disable_pipelining_attr_test_impl(ctx):
+def _rmeta_not_produced_without_process_wrapper_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
 
     metadata_actions = [act for act in tut.actions if act.mnemonic == "RustcMetadata"]
-    asserts.equals(env, 1, len(metadata_actions), "expected one RustcMetadata action")
-    asserts.true(
+    asserts.equals(env, 0, len(metadata_actions), "expected no RustcMetadata action")
+    asserts.false(
         env,
         tut[rust_common.crate_info].metadata_supports_pipelining,
-        "expected metadata_supports_pipelining when the rule has no disable_pipelining attribute",
+        "expected no metadata_supports_pipelining with the bootstrap toolchain",
     )
 
     return analysistest.end(env)
 
-rmeta_produced_without_disable_pipelining_attr_test = analysistest.make(_rmeta_produced_without_disable_pipelining_attr_test_impl, config_settings = ENABLE_PIPELINING)
+rmeta_not_produced_without_process_wrapper_test = analysistest.make(_rmeta_not_produced_without_process_wrapper_test_impl, config_settings = ENABLE_PIPELINING)
 
 def _without_disable_pipelining_attr_test():
-    # This rule has no `disable_pipelining` attribute, yet tinyjson uses it outside
-    # the bootstrap transition as a dependency of the cargo build script runner.
+    # This rule has no `disable_pipelining` attribute. It resolves the bootstrap
+    # toolchain, which does not pipeline, and analysis must not fail when
+    # pipelining is enabled.
     rust_library_without_process_wrapper(
         name = "lib_without_process_wrapper",
         srcs = ["first.rs"],
         edition = "2021",
     )
-    rmeta_produced_without_disable_pipelining_attr_test(
-        name = "rmeta_produced_for_library_without_process_wrapper_test",
+    rmeta_not_produced_without_process_wrapper_test(
+        name = "rmeta_not_produced_for_library_without_process_wrapper_test",
         target_under_test = ":lib_without_process_wrapper",
         target_compatible_with = _NO_WINDOWS,
     )
 
     return [
-        ":rmeta_produced_for_library_without_process_wrapper_test",
+        ":rmeta_not_produced_for_library_without_process_wrapper_test",
     ]
 
 def _custom_rule_test(generate_metadata, suffix):
