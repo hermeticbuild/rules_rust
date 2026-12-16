@@ -76,7 +76,7 @@ impl BuildScriptOutput {
                     BuildScriptOutput::LinkSearch(value) => (
                         "rustc-link-search",
                         value,
-                        Self::redact_flags(value, exec_root, out_dir),
+                        Self::redact_paths(value, exec_root, out_dir),
                     ),
                     BuildScriptOutput::Env(value) => (
                         "rustc-env",
@@ -337,8 +337,13 @@ impl BuildScriptOutput {
         for flag in outputs {
             match flag {
                 BuildScriptOutput::Cfg(e) => compile_flags.push(format!("--cfg={e}")),
-                BuildScriptOutput::Flags(e) => compile_flags.push(e.to_owned()),
-                BuildScriptOutput::LinkArg(e) => compile_flags.push(format!("-Clink-arg={e}")),
+                BuildScriptOutput::Flags(e) => {
+                    compile_flags.push(Self::redact_paths(e, exec_root, out_dir))
+                }
+                BuildScriptOutput::LinkArg(e) => compile_flags.push(format!(
+                    "-Clink-arg={}",
+                    Self::redact_paths(e, exec_root, out_dir)
+                )),
                 BuildScriptOutput::CdylibLinkArg(e) => {
                     cdylib_link_flags.push(format!("-Clink-arg={e}"))
                 }
@@ -354,18 +359,18 @@ impl BuildScriptOutput {
 
         CompileAndLinkFlags {
             compile_flags: compile_flags.join("\n"),
-            link_flags: Self::redact_flags(&link_flags.join("\n"), exec_root, out_dir),
-            link_search_paths: Self::redact_flags(
+            link_flags: Self::redact_paths(&link_flags.join("\n"), exec_root, out_dir),
+            link_search_paths: Self::redact_paths(
                 &link_search_paths.join("\n"),
                 exec_root,
                 out_dir,
             ),
-            cdylib_link_flags: Self::redact_flags(
+            cdylib_link_flags: Self::redact_paths(
                 &cdylib_link_flags.join("\n"),
                 exec_root,
                 out_dir,
             ),
-            bin_link_flags: Self::redact_flags(&bin_link_flags.join("\n"), exec_root, out_dir),
+            bin_link_flags: Self::redact_paths(&bin_link_flags.join("\n"), exec_root, out_dir),
         }
     }
 
@@ -387,30 +392,17 @@ impl BuildScriptOutput {
             .replace(&format!("{exec_root}="), "${pwd}=")
     }
 
-    /// Redact for env vars: uses the generic `${out_dir}` token, resolved
-    /// by `process_wrapper`'s `--out-dir` flag. Safe because env files are
-    /// only consumed by the target that directly owns the build script.
+    /// Keep the writer's directory symbolic. The wrapper resolves it in the
+    /// reader's layout, using the flag file's owner for transitive flags.
+    /// Raw flag readers must now bind `${out_dir}` per file instead of
+    /// substituting a key containing the producer's configured path.
+    /// This does not rebind paths owned by other build scripts or tools.
     fn redact_paths(value: &str, exec_root: &str, out_dir: &str) -> String {
         let with_pwd = Self::redact_exec_root(value, exec_root);
         if out_dir.is_empty() {
             with_pwd
         } else {
             with_pwd.replace(out_dir, "${out_dir}")
-        }
-    }
-
-    /// Redact for flags (link flags, link search paths): uses the full
-    /// `out_dir` relative path as the substitution key so each build
-    /// script gets a unique token. This avoids collisions when flag files
-    /// are consumed transitively by a target whose `--out-dir` points to
-    /// a different build script. The corresponding `--subst` entries are
-    /// added on the Starlark side for every transitive build info.
-    fn redact_flags(value: &str, exec_root: &str, out_dir: &str) -> String {
-        let with_pwd = Self::redact_exec_root(value, exec_root);
-        if out_dir.is_empty() {
-            with_pwd
-        } else {
-            with_pwd.replace(out_dir, &format!("${{{out_dir}}}"))
         }
     }
 
@@ -538,7 +530,7 @@ non-assignment-instructions-are-ignored",
         assert_eq!(
             flags.bin_link_flags,
             "=-Clink-arg=-before\n\
-             my-bin=-Clink-arg=${pwd}/${out}/file=with=equals\n\
+             my-bin=-Clink-arg=${pwd}/${out_dir}/file=with=equals\n\
              my_bin=-Clink-arg=-other\n\
              =-Clink-arg=-after"
         );
@@ -708,14 +700,12 @@ cargo::include=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/include
         );
     }
 
-    /// Link search paths use the full `out_dir` path as the substitution
-    /// key so each build script gets a unique token. This avoids
-    /// collisions when the flag file is consumed transitively by a target
-    /// whose `--out-dir` points to a different build script.
     #[test]
-    fn out_dir_in_flags_uses_full_path_as_substitution_key() {
+    fn out_dir_in_flags_is_independent_of_the_writer_layout() {
         let buff = Cursor::new(
             "
+cargo:rustc-link-arg=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/file.o
+cargo::rustc-flags=-Lnative=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/lib
 cargo::rustc-link-search=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir
 cargo::rustc-link-search=/abs/exec_root/other/path
 ",
@@ -729,10 +719,10 @@ cargo::rustc-link-search=/abs/exec_root/other/path
                 "bazel-out/cfg/bin/pkg/_bs.out_dir",
             ),
             CompileAndLinkFlags {
-                compile_flags: "".to_owned(),
+                compile_flags:
+                    "-Clink-arg=${pwd}/${out_dir}/file.o\n-Lnative=${pwd}/${out_dir}/lib".to_owned(),
                 link_flags: "".to_owned(),
-                link_search_paths:
-                    "-L${pwd}/${bazel-out/cfg/bin/pkg/_bs.out_dir}\n-L${pwd}/other/path".to_owned(),
+                link_search_paths: "-L${pwd}/${out_dir}\n-L${pwd}/other/path".to_owned(),
                 cdylib_link_flags: "".to_owned(),
                 bin_link_flags: "".to_owned(),
             }
