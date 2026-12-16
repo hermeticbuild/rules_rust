@@ -14,6 +14,7 @@
 
 """Rust rule implementations"""
 
+load("@bazel_features//:features.bzl", "bazel_features")
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
@@ -67,6 +68,82 @@ load(
 
 # Setting path for per_crate_rustc_flag, used in transition definitions
 _PER_CRATE_FLAG_SETTING = "@rules_rust//rust/settings:per_crate_rustc_flag"
+
+_FEATURES_SETTING = "//command_line_option:features"
+_IS_EXEC_SETTING = "//command_line_option:is exec configuration"
+_EXTRA_RUSTC_FLAG_SETTINGS = [
+    "@rules_rust//rust/settings:extra_rustc_flags",
+    "@rules_rust//rust/settings:extra_rustc_flag",
+]
+_EXTRA_EXEC_RUSTC_FLAG_SETTINGS = [
+    "@rules_rust//rust/settings:extra_exec_rustc_flags",
+    "@rules_rust//rust/settings:extra_exec_rustc_flag",
+]
+
+# Settings `_crt_static_features` reads, for the inputs of a transition.
+_CRT_STATIC_SETTINGS = [_FEATURES_SETTING, _IS_EXEC_SETTING] + _EXTRA_RUSTC_FLAG_SETTINGS + _EXTRA_EXEC_RUSTC_FLAG_SETTINGS
+
+_CRT_STATIC_ATTRS = {
+    "crt_static_features": attr.string_list(
+        doc = dedent("""\
+            C++ toolchain features that this target and its dependencies are built with when the
+            extra rustc flags (`@rules_rust//rust/settings:extra_rustc_flag(s)`, or the exec ones in
+            the exec configuration) and then `rustc_flags` end with `-Ctarget-feature=+crt-static`.
+            Flags set on the `rust_toolchain` and per-crate flags are not read.
+
+            Unset, it is `["-dynamic_link_msvcrt", "static_link_msvcrt"]` for a Windows target
+            platform and `[]` otherwise, so the C++ objects and the MSVC link use the static CRT
+            that rustc asks for. Other platforms get no new configuration. It is also `[]` when
+            `platform` is set, and with Bazel 7, which has no rule initializers.
+            """),
+    ),
+}
+
+def _crt_static_features_initializer(**kwargs):
+    """Defaults `crt_static_features` to the static MSVC CRT on Windows target platforms."""
+
+    # The select resolves against the incoming target platform, so leave the
+    # default empty when `platform` moves the target to another one.
+    if kwargs.get("crt_static_features") != None or kwargs.get("platform") != None:
+        return {}
+    return {"crt_static_features": select({
+        Label("@platforms//os:windows"): ["-dynamic_link_msvcrt", "static_link_msvcrt"],
+        "//conditions:default": [],
+    })}
+
+# Rule initializers need Bazel 8; with Bazel 7 even `initializer = None` fails.
+_CRT_STATIC_INITIALIZER = {"initializer": _crt_static_features_initializer} if bazel_features.rules.rule_extension_apis_available else {}
+
+def _crt_static_features(settings, attr):
+    """Returns `--features` plus `crt_static_features` when the rustc flags set `+crt-static`.
+
+    Args:
+        settings (dict): The transition inputs, including `_CRT_STATIC_SETTINGS`.
+        attr (struct): The attributes of the target.
+
+    Returns:
+        list: The value of `--features` for the target.
+    """
+    features = settings[_FEATURES_SETTING]
+    extra = attr.crt_static_features
+    if not extra:
+        return features
+    names = _EXTRA_EXEC_RUSTC_FLAG_SETTINGS if settings[_IS_EXEC_SETTING] else _EXTRA_RUSTC_FLAG_SETTINGS
+
+    # In the order rustc sees them, so the last `crt-static` wins.
+    flags = [flag for name in names for flag in settings[name]] + attr.rustc_flags
+    crt_static = False
+    for flag in flags:
+        if "target-feature=" not in flag:
+            continue
+        for feature in flag.split("target-feature=", 1)[1].split(","):
+            if feature == "+crt-static":
+                crt_static = True
+            elif feature == "-crt-static":
+                crt_static = False
+    if not crt_static:
+        return features
+    return features + [feature for feature in extra if feature not in features]
 
 def _toolchain_make_variables(ctx):
     make_variables = {}
@@ -1312,6 +1389,7 @@ def _rust_shared_library_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": _resolve_platform(settings, attr),
         _PER_CRATE_FLAG_SETTING: per_crate_flags,
+        _FEATURES_SETTING: _crt_static_features(settings, attr),
     }
 
 _rust_shared_library_transition = transition(
@@ -1319,10 +1397,11 @@ _rust_shared_library_transition = transition(
     inputs = [
         "//command_line_option:platforms",
         _PER_CRATE_FLAG_SETTING,
-    ],
+    ] + _CRT_STATIC_SETTINGS,
     outputs = [
         "//command_line_option:platforms",
         _PER_CRATE_FLAG_SETTING,
+        _FEATURES_SETTING,
     ],
 )
 
@@ -1344,7 +1423,7 @@ _CC_RUNTIME_LINKAGE_ATTRS = {
 
 rust_cdylib_library = rule(
     implementation = _rust_cdylib_library_impl,
-    attrs = _COMMON_ATTRS | _PLATFORM_ATTRS | _EXPERIMENTAL_USE_CC_COMMON_LINK_ATTRS | _CC_RUNTIME_LINKAGE_ATTRS,
+    attrs = _COMMON_ATTRS | _PLATFORM_ATTRS | _EXPERIMENTAL_USE_CC_COMMON_LINK_ATTRS | _CC_RUNTIME_LINKAGE_ATTRS | _CRT_STATIC_ATTRS,
     fragments = ["cpp"],
     cfg = _rust_shared_library_transition,
     toolchains = [
@@ -1365,6 +1444,7 @@ rust_cdylib_library = rule(
 
         When building the whole binary in Bazel, use `rust_library` instead.
         """),
+    **_CRT_STATIC_INITIALIZER
 )
 
 rust_proc_macro = rule(
@@ -1440,6 +1520,7 @@ def _rust_binary_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": _resolve_platform(settings, attr),
         _PER_CRATE_FLAG_SETTING: per_crate_flags,
+        _FEATURES_SETTING: _crt_static_features(settings, attr),
     }
 
 _rust_binary_transition = transition(
@@ -1447,17 +1528,18 @@ _rust_binary_transition = transition(
     inputs = [
         "//command_line_option:platforms",
         _PER_CRATE_FLAG_SETTING,
-    ],
+    ] + _CRT_STATIC_SETTINGS,
     outputs = [
         "//command_line_option:platforms",
         _PER_CRATE_FLAG_SETTING,
+        _FEATURES_SETTING,
     ],
 )
 
 rust_binary = rule(
     implementation = _rust_binary_impl,
     provides = COMMON_PROVIDERS,
-    attrs = _COMMON_ATTRS | _RUST_BINARY_ATTRS | _PLATFORM_ATTRS,
+    attrs = _COMMON_ATTRS | _RUST_BINARY_ATTRS | _PLATFORM_ATTRS | _CRT_STATIC_ATTRS,
     executable = True,
     fragments = ["cpp"],
     cfg = _rust_binary_transition,
@@ -1560,6 +1642,7 @@ rust_binary = rule(
         `DebugPackageInfo` provider are also declared, and require a configured C++
         toolchain (`@rules_cc//cc:toolchain_type`).
 """),
+    **_CRT_STATIC_INITIALIZER
 )
 
 _WITHOUT_PROCESS_WRAPPER_ATTRS = {
@@ -1688,6 +1771,7 @@ def _rust_test_transition_impl(settings, attr):
     return {
         "//command_line_option:platforms": _resolve_platform(settings, attr),
         _PER_CRATE_FLAG_SETTING: per_crate_flags,
+        _FEATURES_SETTING: _crt_static_features(settings, attr),
     }
 
 _rust_test_transition = transition(
@@ -1695,17 +1779,18 @@ _rust_test_transition = transition(
     inputs = [
         "//command_line_option:platforms",
         _PER_CRATE_FLAG_SETTING,
-    ],
+    ] + _CRT_STATIC_SETTINGS,
     outputs = [
         "//command_line_option:platforms",
         _PER_CRATE_FLAG_SETTING,
+        _FEATURES_SETTING,
     ],
 )
 
 rust_test = rule(
     implementation = _rust_test_impl,
     provides = COMMON_PROVIDERS,
-    attrs = _COMMON_ATTRS | _RUST_TEST_ATTRS | _PLATFORM_ATTRS,
+    attrs = _COMMON_ATTRS | _RUST_TEST_ATTRS | _PLATFORM_ATTRS | _CRT_STATIC_ATTRS,
     executable = True,
     fragments = ["cpp"],
     cfg = _rust_test_transition,
@@ -1835,6 +1920,7 @@ rust_test = rule(
 
         Run the test with `bazel test //hello_lib:greeting_test`.
 """),
+    **_CRT_STATIC_INITIALIZER
 )
 
 def rust_test_suite(name, srcs, shared_srcs = [], deps = [], proc_macro_deps = [], **kwargs):
