@@ -7,6 +7,7 @@ load("@rules_rust_toolchain_test_target_json//:defs.bzl", "TARGET_JSON")
 load("//rust:defs.bzl", "rust_clippy_aspect", "rust_library", "rust_lto_flag")
 load("//rust:toolchain.bzl", "rust_stdlib_filegroup", "rust_toolchain")
 load("//rust/platform:triple.bzl", "triple")
+load("//test/unit:common.bzl", "assert_argv_contains")
 
 def _toolchain_specifies_target_triple_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -112,8 +113,19 @@ def _compile_tool_inputs_test_impl(ctx):
     env = analysistest.begin(ctx)
     rustc_actions = analysistest.target_actions(env)
     clippy_actions = analysistest.target_under_test(env).actions
-    rustc_inputs = [file.basename for action in rustc_actions if action.mnemonic == "Rustc" for file in action.inputs.to_list()]
+    rustc = [a for a in rustc_actions if a.mnemonic == "Rustc"][0]
+    inputs = rustc.inputs.to_list()
+    rustc_inputs = [file.basename for file in inputs]
     clippy_inputs = [file.basename for action in clippy_actions if action.mnemonic == "Clippy" for file in action.inputs.to_list()]
+
+    # The toolchain expands this location before rustc's arguments are mapped.
+    core = [f for f in inputs if f.owner == Label("//test/unit/toolchain/subpackage:dummy_rlib")][0]
+    asserts.true(env, "/genfiles/" in core.path)
+    metadata = [a for a in rustc_actions if a.mnemonic == "RustcMetadata"][0]
+    out_dir = rustc.outputs.to_list()[0].dirname
+    for action in (rustc, metadata):
+        assert_argv_contains(env, action, "-Clink-arg=" + core.path)
+        assert_argv_contains(env, action, "--out-dir=" + out_dir)
 
     # Bazel exposes the executable's runfiles tree as a single input.
     for basename in ["mock_rustc.exe", "defs.bzl", "wrapper.exe.runfiles"]:
@@ -128,7 +140,10 @@ forwarded_rustc_lib_test = analysistest.make(_forwarded_rustc_lib_test_impl)
 compile_tool_inputs_test = analysistest.make(
     _compile_tool_inputs_test_impl,
     config_settings = {
+        "//command_line_option:experimental_output_paths": "strip",
         "//command_line_option:extra_toolchains": [str(Label(":test_toolchain"))],
+        "//command_line_option:incompatible_merge_genfiles_directory": False,
+        str(Label("//rust/settings:pipelined_compilation")): True,
     },
     extra_target_under_test_aspects = [rust_clippy_aspect],
 )
@@ -212,10 +227,11 @@ def _define_test_targets():
         clippy_driver = ":mock_clippy",
         dylib_ext = ".so",
         exec_triple = "x86_64-unknown-none",
+        extra_rustc_flags = ["-Clink-arg=$(location //test/unit/toolchain/subpackage:std_libs_srcs)"],
         linker = ":mock_rust_lld",
         process_wrapper = ":wrapper_with_runfiles",
         rust_doc = ":mock_rustdoc",
-        rust_std = ":std_libs",
+        rust_std = ":std_libs_with_srcs_outside_package",
         rustc = ":mock_rustc",
         rustc_lib = ":forwarded_rustc_lib",
         staticlib_ext = ".a",
@@ -229,15 +245,9 @@ def _define_test_targets():
         toolchain_type = "//rust:toolchain_type",
     )
 
-    write_file(
-        name = "compile_tool_inputs_src",
-        out = "compile_tool_inputs.rs",
-        content = [],
-    )
-
     rust_library(
         name = "compile_tool_inputs_library",
-        srcs = [":compile_tool_inputs_src"],
+        srcs = ["compile_tool_inputs.rs"],
         edition = "2018",
         tags = ["manual"],
     )

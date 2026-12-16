@@ -187,7 +187,8 @@ def collect_deps(
         proc_macro_deps,
         aliases,
         extra_named_deps = None,
-        collect_linkstamps = True):
+        collect_linkstamps = True,
+        requires_configured_runtime = False):
     """Walks through dependencies and collects the transitive dependencies.
 
     Args:
@@ -196,6 +197,7 @@ def collect_deps(
         aliases (dict): A dict mapping aliased targets to their actual Crate information.
         extra_named_deps (depset[AliasableDepInfo], optional): Extra named dependencies.
         collect_linkstamps (bool, optional): Whether to inspect C++ deps for linkstamps.
+        requires_configured_runtime (bool): This crate embeds a path it will open when loaded by rustc.
 
     Returns:
         tuple: Returns a tuple of:
@@ -211,6 +213,7 @@ def collect_deps(
 
     transitive_data = []
     transitive_proc_macro_data = []
+    proc_macros_require_configured_paths = False
     transitive_noncrates = []
 
     direct_build_infos = []
@@ -263,11 +266,25 @@ def collect_deps(
             if not is_proc_macro:
                 transitive_crates.append(dep_info.transitive_crates)
 
+            # Follow the same edges as the data files that the macro opens.
+            dep_requires_configured_runtime = getattr(dep_info, "requires_configured_runtime", False)
             if is_proc_macro:
+                # This macro runs here. Macros used to build it ran earlier.
+                if dep_requires_configured_runtime:
+                    proc_macros_require_configured_paths = True
+
                 # This crate's data and its non-macro dependencies' data are proc macro data.
                 transitive_proc_macro_data.append(crate_info.data)
                 transitive_proc_macro_data.append(dep_info.transitive_data)
             else:
+                # A library can be linked into a macro or re-export a macro.
+                # We cannot tell private uses from re-exports, so downstream
+                # compilations may lose mapping even without expanding it.
+                if dep_requires_configured_runtime:
+                    requires_configured_runtime = True
+                if getattr(dep_info, "proc_macros_require_configured_paths", False):
+                    proc_macros_require_configured_paths = True
+
                 # This crate's proc macro dependencies' data are proc macro data.
                 transitive_proc_macro_data.append(dep_info.transitive_proc_macro_data)
 
@@ -323,6 +340,8 @@ def collect_deps(
 
     return (
         rust_common.dep_info(
+            requires_configured_runtime = requires_configured_runtime,
+            proc_macros_require_configured_paths = proc_macros_require_configured_paths,
             direct_crates = depset(
                 direct_deps,
                 transitive = [extra_named_deps] if extra_named_deps else [],
@@ -2005,6 +2024,23 @@ def collect_configuration_rustc_flags(ctx, toolchain):
 
     return flags
 
+def has_generated_rustc_flags(flags, toolchain):
+    """Checks for configured paths in already expanded Rust toolchain flags.
+
+    Args:
+        flags (list[str]): Extra flags passed to rustc.
+        toolchain: The Rust toolchain that expanded the flags.
+
+    Returns:
+        bool: Whether a flag contains a configured output path.
+    """
+
+    # A $(location) may come from genfiles or a different configuration.
+    # A literal mapped prefix in --remap-path-prefix is already portable.
+    output_root = toolchain.sysroot_anchor.root.path.partition("/")[0] + "/"
+    mapped_root = output_root + "cfg/"
+    return any([output_root in flag.replace("\\", "/").replace(mapped_root, "") for flag in flags])
+
 def collect_cfg_query_rustc_flags(ctx, toolchain):
     """Prepare configuration-wide flags for rustc's source-free cfg query.
 
@@ -2081,6 +2117,7 @@ def rustc_compile(
         attr,
         rust_toolchain,
         tool_file,
+        allow_path_mapping = False,
         rust_flags = [],
         output_hash = None,
         force_all_deps_direct = False,
@@ -2106,6 +2143,7 @@ def rustc_compile(
         attr (struct): Attributes to use for the rust compile action
         rust_toolchain (rust_toolchain): The current `rust_toolchain`
         tool_file (File): The rustc-like executable to invoke.
+        allow_path_mapping (bool): Whether the caller supports mapped compiler paths.
         output_hash (str, optional): The hashed path of the crate root. Defaults to None.
         rust_flags (list, optional): Additional flags to pass to rustc. Defaults to [].
         force_all_deps_direct (bool, optional): (deprecated) Whether to pass the transitive rlibs with --extern
@@ -2162,10 +2200,13 @@ def rustc_compile(
         elif attr.experimental_use_cc_common_link == -1:
             experimental_use_cc_common_link = rust_toolchain._experimental_use_cc_common_link
 
+    # Bazel cannot remap a filename already embedded in compiled Rust code.
+    embeds_paths = "no-rust-path-mapping" in getattr(attr, "tags", [])
     dep_info, build_info, linkstamps = collect_deps(
         deps = deps,
         proc_macro_deps = proc_macro_deps,
         aliases = crate_info.aliases,
+        requires_configured_runtime = embeds_paths,
         extra_named_deps = extra_named_deps,
         collect_linkstamps = crate_info.type in ("bin", "cdylib", "proc-macro") and not experimental_use_cc_common_link,
     )
@@ -2538,7 +2579,18 @@ def rustc_compile(
             expand_directories = False,
         )
 
-        # Run as normal
+        # Opt the full and hollow rlibs in together. Bazel cannot rewrite
+        # paths embedded in environment or flag files.
+        execution_requirements = {}
+        if (allow_path_mapping and
+            not embeds_paths and
+            not dep_info.proc_macros_require_configured_paths and
+            args.supports_path_mapping and
+            not has_generated_rustc_flags(collected_extra_flags, rust_toolchain) and
+            not build_env_files and
+            not build_flags_files):
+            execution_requirements["supports-path-mapping"] = ""
+
         ctx.actions.run(
             executable = process_wrapper,
             inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
@@ -2549,7 +2601,7 @@ def rustc_compile(
             progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+            execution_requirements = execution_requirements,
         )
         if args_metadata:
             ctx.actions.run(
@@ -2561,7 +2613,7 @@ def rustc_compile(
                 mnemonic = metadata_mnemonic,
                 progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
-                # execution_requirements = {"supports-path-mapping": ""} if args_metadata.supports_path_mapping else None,
+                execution_requirements = execution_requirements,
             )
     else:
         # Run without process_wrapper
@@ -2900,6 +2952,7 @@ def rustc_compile_action(
         ctx,
         attr,
         toolchain,
+        allow_path_mapping = False,
         rust_flags = [],
         output_hash = None,
         force_all_deps_direct = False,
@@ -2915,6 +2968,7 @@ def rustc_compile_action(
         attr = attr,
         rust_toolchain = toolchain,
         tool_file = toolchain.rustc,
+        allow_path_mapping = allow_path_mapping,
         rust_flags = rust_flags,
         output_hash = output_hash,
         force_all_deps_direct = force_all_deps_direct,
