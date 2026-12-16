@@ -2,7 +2,7 @@
 
 load("//rust/private:common.bzl", "rust_common")
 load("//rust/private:lint_test.bzl", "rlocationpath")
-load("//rust/private:sysroot.bzl", "companion_rust_toolchain", "companion_rust_toolchain_attrs", "derive_sysroot", "expand_toolchain_flags")
+load("//rust/private:sysroot.bzl", "companion_rust_toolchain", "companion_rust_toolchain_attrs", "derive_sysroot", "derived_tool_runfiles", "expand_toolchain_flags")
 
 def _rustdoc_toolchain_impl(ctx):
     # `rustdoc` is a rustc driver: it loads `librustc_driver` from `../lib`
@@ -39,7 +39,7 @@ def _rustdoc_toolchain_impl(ctx):
         # The sysroot this one was derived from, so consumers can check that
         # the `rust_toolchain` they resolved is the same one.
         rust_sysroot_anchor = rust_toolchain.sysroot_anchor,
-        all_files = depset(transitive = [sysroot.files, ctx.attr.rustdoc[DefaultInfo].default_runfiles.files]),
+        all_files = depset(transitive = [sysroot.files, derived_tool_runfiles(ctx.attr.rustdoc, sysroot)]),
         make_variables = make_variable_info,
         version = rust_toolchain.version,
         iso_date = rust_toolchain.iso_date,
