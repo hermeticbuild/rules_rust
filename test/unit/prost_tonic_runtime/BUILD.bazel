@@ -1,0 +1,5 @@
+load(":prost_tonic_runtime_test.bzl", "prost_tonic_runtime_test_suite")
+
+prost_tonic_runtime_test_suite(
+    name = "prost_tonic_runtime_test_suite",
+)
