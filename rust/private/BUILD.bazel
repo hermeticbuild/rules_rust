@@ -82,8 +82,8 @@ rust_analyzer_detect_sysroot(
     visibility = ["//visibility:public"],
 )
 
-# This setting lets us configure a bootstrap toolchain to build the process_wrapper
-# and a "full" toolchain (that uses process_wrapper) to build user code.
+# Kept for compatibility. The `*_without_process_wrapper` rules no longer set it:
+# they resolve `//rust:bootstrap_toolchain_type` instead.
 bool_setting(
     name = "bootstrap_setting",
     build_setting_default = False,

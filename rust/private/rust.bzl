@@ -24,6 +24,7 @@ load(
 )
 load(
     ":providers.bzl",
+    "AllocatorLibrariesInfo",
     "BuildInfo",
     "CrateGroupInfo",
     "CrateInfo",
@@ -1571,20 +1572,15 @@ _WITHOUT_PROCESS_WRAPPER_ATTRS = {
         default = 0,
         values = [0],
     ),
+    "allocator_libraries": attr.label(
+        default = Label("//ffi/rs:default_allocator_libraries_without_process_wrapper"),
+        providers = [AllocatorLibrariesInfo],
+    ),
 }
 
 _RustBuiltWithoutProcessWrapperInfo = provider(
     doc = "A provider identifying the target having been built using a `*_without_process_wrapper` rule variant.",
     fields = {},
-)
-
-def _bootstrap_process_wrapper_transition_impl(_settings, _attr):
-    return {str(Label("//rust/private:bootstrap_setting")): True}
-
-_bootstrap_process_wrapper_transition = transition(
-    implementation = _bootstrap_process_wrapper_transition_impl,
-    inputs = [],
-    outputs = [str(Label("//rust/private:bootstrap_setting"))],
 )
 
 def _rust_binary_without_process_wrapper_impl(ctx):
@@ -1596,16 +1592,12 @@ rust_binary_without_process_wrapper = rule(
     doc = "A variant of `rust_binary` that uses a minimal process wrapper for `Rustc` actions.",
     provides = COMMON_PROVIDERS + [_RustBuiltWithoutProcessWrapperInfo],
     attrs = _COMMON_ATTRS | _RUST_BINARY_ATTRS | {
-        "_allowlist_function_transition": attr.label(
-            default = Label("//tools/allowlists/function_transition_allowlist"),
-        ),
         "skip_deps_verification": attr.bool(default = True),
     } | _WITHOUT_PROCESS_WRAPPER_ATTRS,
     executable = True,
     fragments = ["cpp"],
-    cfg = _bootstrap_process_wrapper_transition,
     toolchains = [
-        str(Label("//rust:toolchain_type")),
+        str(Label("//rust:bootstrap_toolchain_type")),
     ] + use_cc_toolchain(mandatory = False),
 )
 
@@ -1620,7 +1612,7 @@ rust_library_without_process_wrapper = rule(
     attrs = _COMMON_ATTRS | _WITHOUT_PROCESS_WRAPPER_ATTRS,
     fragments = ["cpp"],
     toolchains = [
-        str(Label("//rust:toolchain_type")),
+        str(Label("//rust:bootstrap_toolchain_type")),
     ] + use_cc_toolchain(mandatory = False),
 )
 
@@ -1634,7 +1626,7 @@ rust_static_library_without_process_wrapper = rule(
     attrs = _COMMON_ATTRS | _WITHOUT_PROCESS_WRAPPER_ATTRS,
     fragments = ["cpp"],
     toolchains = [
-        str(Label("//rust:toolchain_type")),
+        str(Label("//rust:bootstrap_toolchain_type")),
     ] + use_cc_toolchain(mandatory = False),
     provides = [
         CcInfo,
