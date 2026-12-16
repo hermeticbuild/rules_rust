@@ -1,8 +1,25 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 
 package(default_visibility = ["//test:__subpackages__"])
 
 cc_library(
     name = "native",
     srcs = ["native.cc"],
+)
+
+cc_binary(
+    name = "runtime/libmacro.so",
+    srcs = ["native.cc"],
+    linkshared = True,
+)
+
+cc_import(
+    name = "shared",
+    shared_library = "runtime/libmacro.so",
+)
+
+cc_import(
+    name = "shared_alwayslink",
+    shared_library = "runtime/libmacro.so",
+    alwayslink = True,
 )
