@@ -5,6 +5,7 @@ Definitions for all `@rules_rust//rust` settings
 
 load(
     "@bazel_skylib//rules:common_settings.bzl",
+    "BuildSettingInfo",
     "bool_flag",
     "int_flag",
     "string_flag",
@@ -100,6 +101,39 @@ def third_party_dir():
     string_flag(
         name = "third_party_dir",
         build_setting_default = str(Label("//third_party/rust")),
+    )
+
+def _generated_crate_variant_impl(ctx):
+    if ctx.build_setting_value < 0:
+        fail("generated_crate_variant must be a nonnegative integer")
+    return [BuildSettingInfo(value = ctx.build_setting_value)]
+
+_generated_crate_variant = rule(
+    implementation = _generated_crate_variant_impl,
+    build_setting = config.int(flag = True),
+    attrs = {"scope": attr.string(default = "universal")},
+)
+
+# buildifier: disable=unnamed-macro
+def generated_crate_variant():
+    """Controls the identity of crates compiled from generated or staged roots.
+
+    Zero (default) includes the configuration directory in the identity. A positive
+    integer uses the root's short path and an explicit variant in library names and
+    rustc metadata. This permits cache reuse across mapped configurations. It also
+    changes the Rust ABI even with path mapping off. Rebuild consumers together.
+
+    Only opt in after auditing all crates linked together, including through native
+    libraries. Copies with the same crate name and identity can silently share types
+    and statics. For example, if two transitions link separate copies of the same
+    generated library, set the flag to 1 and 2 on the respective dependency edges,
+    or keep zero on both. Check for hash collisions across distinct owners too.
+    The flag propagates to execution configurations. Unstaged source roots keep
+    their existing identity.
+    """
+    _generated_crate_variant(
+        name = "generated_crate_variant",
+        build_setting_default = 0,
     )
 
 def pipelined_compilation():
