@@ -79,7 +79,13 @@ CrateGroupInfo = provider(
 )
 
 BuildInfo = provider(
-    doc = "A provider containing `rustc` build settings for a given Crate.",
+    doc = """Build settings for a Rust crate.
+
+In flag files, write paths under the producing script's output directory as
+`${pwd}/${out_dir}/relative/path` and supply the directory as `out_dir`. A file
+using this token must have one owner. Bazel can map the directory for the
+compiler but cannot rewrite a configured path embedded in the file.
+""",
     fields = {
         "bin_link_flags": "Optional[File]: file of binary-scoped `BIN=-Clink-arg=FLAG` records in emission order. Empty BIN applies to all binaries; otherwise matched exactly against `cargo_bin_name`.",
         "build_script_data": "Depset[File]: Data inputs used by the build script that may also be referenced by its direct dependent.",
