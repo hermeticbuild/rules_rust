@@ -31,6 +31,7 @@ load("@rules_cc//cc/common:cc_helper.bzl", "cc_helper", "linker_mode")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:debug_package_info.bzl", "DebugPackageInfo")
 load(":common.bzl", "rust_common")
+load(":location_expansion.bzl", "location_expansion")
 load(":lto.bzl", "construct_lto_arguments")
 load(
     ":pic_utils.bzl",
@@ -70,6 +71,7 @@ load(
 RUST_LINK_CC_FEATURE = "rules_rust_link_cc"
 
 BuildInfo = _BuildInfo
+has_location_expansion = location_expansion.has_location_expansion
 
 AliasableDepInfo = provider(
     doc = "A provider mapping an alias name to a Crate's information.",
@@ -1157,13 +1159,12 @@ def _extract_allowed_unstable_features_from_flags(rust_flags, all_allowed_unstab
     return other_flags
 
 def _has_unmapped_expansion(value, expanded, output_root):
-    # Make variables such as $(RUSTC) can also expand to generated paths.
-    if "$(" not in value:
-        return False
-    return _has_configured_path(expanded, output_root) or any([
-        directive in value
-        for directive in ("$(location ", "$(locations ", "$(execpath ", "$(execpaths ")
-    ])
+    return "$(" in value and (_has_configured_path(expanded, output_root) or has_location_expansion([value]))
+
+def _has_configured_token(tokens, output_root):
+    # Files follow the action's layout. A Make variable next to a location
+    # can still leave a configured path in a literal part of the same value.
+    return any([type(t) == "string" and _has_configured_path(t, output_root) for t in tokens])
 
 def _args_map_bin_dir(file):
     """Extract `bazel-out/<config>/bin` from a File whose path lives in the configuration's bin directory.
@@ -1881,13 +1882,25 @@ def construct_arguments(
 
     # Add target specific flags last, so they can override previous flags
     authored_rustc_flags = getattr(attr, "rustc_flags", [])
-    expanded_flags = expand_list_element_locations(ctx, authored_rustc_flags, data_paths, {})
-    rustc_flags.add_all(expanded_flags, map_each = map_flag)
-    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
-    unmapped_location = any([
-        _has_unmapped_expansion(flag, expanded_flags[i], output_root)
-        for i, flag in enumerate(authored_rustc_flags)
-    ])
+    unmapped_location = False
+    if any(["$(" in flag for flag in authored_rustc_flags]):
+        output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+        expander = location_expansion.make(ctx, data_paths)
+        for flag in authored_rustc_flags:
+            tokens = expander.tokens(flag)
+            if tokens == None:
+                # Preserve the original expansion if Bazel selected a path
+                # that we cannot associate with a declared File.
+                unmapped_location = True
+                tokens = expand_list_element_locations(ctx, [flag], data_paths, {})
+
+            # Filtering only depends on the prefix before the first path.
+            if not map_flag or map_flag(tokens[0]) != None:
+                if "$(" in flag and _has_configured_token(tokens, output_root):
+                    unmapped_location = True
+                rustc_flags.add_joined(tokens, join_with = "", expand_directories = False)
+    else:
+        rustc_flags.add_all(expand_list_element_locations(ctx, authored_rustc_flags, data_paths, {}), map_each = map_flag)
 
     # Needed for bzlmod-aware runfiles resolution.
     env["REPOSITORY_NAME"] = ctx.label.workspace_name
