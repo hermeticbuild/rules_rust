@@ -18,9 +18,9 @@ def _channel_transition_test_impl(ctx, is_nightly):
     assert_action_mnemonic(env, action, "Rustc")
 
     if is_nightly:
-        assert_argv_contains(env, action, "-Zunstable-options")
+        assert_argv_contains(env, action, "--cfg=nightly_transition")
     else:
-        assert_argv_contains_not(env, action, "-Zunstable-options")
+        assert_argv_contains_not(env, action, "--cfg=nightly_transition")
 
     return analysistest.end(env)
 
@@ -67,7 +67,7 @@ def channel_transitions_test_suite(name):
         srcs = ["main.rs"],
         edition = "2018",
         rustc_flags = select({
-            "@rules_rust//rust/toolchain/channel:nightly": ["-Zunstable-options"],
+            "@rules_rust//rust/toolchain/channel:nightly": ["--cfg=nightly_transition"],
             "//conditions:default": [],
         }),
     )

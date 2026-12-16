@@ -118,16 +118,14 @@ fn is_crate_search_artifact(file_name: &str) -> bool {
 
 #[cfg(windows)]
 fn get_dependency_search_paths_from_args(
-    initial_args: &[String],
+    initial_args: Vec<String>,
 ) -> Result<(Vec<PathBuf>, Vec<String>), ProcessWrapperError> {
     let mut dependency_paths = Vec::new();
     let mut filtered_args = Vec::new();
     let mut argfile_contents: HashMap<String, Vec<String>> = HashMap::new();
 
-    let mut queue: VecDeque<(String, Option<String>)> = initial_args
-        .iter()
-        .map(|arg| (arg.clone(), None))
-        .collect();
+    let mut queue: VecDeque<(String, Option<String>)> =
+        initial_args.into_iter().map(|arg| (arg, None)).collect();
 
     while let Some((arg, parent_argfile)) = queue.pop_front() {
         let target = match &parent_argfile {
@@ -171,7 +169,7 @@ fn get_dependency_search_paths_from_args(
 
 #[cfg(windows)]
 fn consolidate_dependency_search_paths(
-    args: &[String],
+    args: Vec<String>,
 ) -> Result<(Vec<String>, Option<PathBuf>), ProcessWrapperError> {
     let (dependency_paths, mut filtered_args) = get_dependency_search_paths_from_args(args)?;
 
@@ -272,9 +270,9 @@ fn consolidate_dependency_search_paths(
 
 #[cfg(not(windows))]
 fn consolidate_dependency_search_paths(
-    args: &[String],
+    args: Vec<String>,
 ) -> Result<(Vec<String>, Option<PathBuf>), ProcessWrapperError> {
-    Ok((args.to_vec(), None))
+    Ok((args, None))
 }
 
 fn json_warning(line: &str) -> JsonValue {
@@ -389,7 +387,7 @@ fn main() -> Result<(), ProcessWrapperError> {
     let opts = options().map_err(|e| ProcessWrapperError(e.to_string()))?;
 
     let (child_arguments, dep_dir_cleanup) =
-        consolidate_dependency_search_paths(&opts.child_arguments)?;
+        consolidate_dependency_search_paths(opts.child_arguments)?;
     let mut temp_dir_guard = TemporaryDirectoryGuard::new(dep_dir_cleanup);
 
     let mut command = Command::new(opts.executable);
@@ -397,6 +395,10 @@ fn main() -> Result<(), ProcessWrapperError> {
         .args(child_arguments)
         .env_clear()
         .envs(opts.child_environment)
+        // Enable compiler options after merging the environment, including Windows key aliases.
+        // Language features use the configured allowlist.
+        // https://doc.rust-lang.org/unstable-book/compiler-environment-variables/RUSTC_BOOTSTRAP.html
+        .env("RUSTC_BOOTSTRAP", "1")
         .stdout(if let Some(stdout_file) = &opts.stdout_file {
             OpenOptions::new()
                 .create(true)

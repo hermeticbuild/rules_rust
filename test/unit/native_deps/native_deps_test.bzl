@@ -78,108 +78,76 @@ def _rlib_has_no_native_libs_test_impl(ctx):
     tut = analysistest.target_under_test(env)
     action = tut.actions[0]
     assert_argv_contains(env, action, "--crate-type=rlib")
-    assert_argv_contains_not(env, action, "-lstatic=native_dep")
+    assert_argv_contains_prefix_not(env, action, "-llink-arg=")
+    assert_argv_contains_prefix_not(env, action, "-lstatic:+verbatim=")
     assert_argv_contains_not(env, action, "-ldylib=native_dep")
     assert_argv_contains_prefix_not(env, action, "--codegen=linker=")
     return analysistest.end(env)
 
-def _cdylib_has_native_libs_test_impl(ctx):
-    env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-    toolchain = _get_toolchain(ctx)
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
-    assert_argv_contains_prefix_suffix(env, action, "-Lnative=", "/native_deps")
-    assert_argv_contains(env, action, "--crate-type=cdylib")
-    assert_argv_contains(env, action, "-lstatic=native_dep{}".format(pic_suffix))
-    if toolchain.target_os == "windows":
-        if toolchain.target_triple.abi == "msvc":
-            native_link_arg = "-Clink-arg=native_dep.lib"
-        else:
-            native_link_arg = "-Clink-arg=-lnative_dep.lib"
+def _assert_native_archive(env, action, bundle):
+    archives = [
+        file
+        for file in action.inputs.to_list()
+        if "/test/unit/native_deps/" in file.path and file.basename in (
+            "libnative_dep.a",
+            "libnative_dep.pic.a",
+            "libnative_dep.lib",
+            "native_dep.a",
+            "native_dep.lib",
+        )
+    ]
+    asserts.equals(env, 1, len(archives))
+    if not archives:
+        return ""
+    archive = archives[0]
+    prefix = "-lstatic:+verbatim=" if bundle else "-llink-arg="
+    paths = [arg[len(prefix):] for arg in action.argv if arg.startswith(prefix) and arg.endswith("/" + archive.basename)]
+    asserts.equals(env, 1, len(paths))
+    if not paths:
+        return ""
+    if bundle:
+        assert_argv_contains(env, action, "-Lnative=.")
+        assert_argv_contains_not(env, action, "-Clink-arg=" + paths[0])
     else:
-        native_link_arg = "-Clink-arg=-lnative_dep{}".format(pic_suffix)
-    assert_argv_contains(env, action, native_link_arg)
-    assert_argv_contains_prefix(env, action, "--codegen=linker=")
-    return analysistest.end(env)
+        assert_argv_contains(env, action, "-Clink-arg=" + paths[0])
+    return paths[0]
 
-def _staticlib_has_native_libs_test_impl(ctx):
+def _has_native_libs(ctx, crate_type):
     env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-    toolchain = _get_toolchain(ctx)
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
+    action = analysistest.target_under_test(env).actions[0]
     assert_argv_contains_prefix_suffix(env, action, "-Lnative=", "/native_deps")
-    assert_argv_contains(env, action, "--crate-type=staticlib")
-    assert_argv_contains(env, action, "-lstatic=native_dep{}".format(pic_suffix))
-    if toolchain.target_os == "windows":
-        if toolchain.target_triple.abi == "msvc":
-            native_link_arg = "-Clink-arg=native_dep.lib"
-        else:
-            native_link_arg = "-Clink-arg=-lnative_dep.lib"
-    else:
-        native_link_arg = "-Clink-arg=-lnative_dep{}".format(pic_suffix)
-    assert_argv_contains(env, action, native_link_arg)
+    assert_argv_contains(env, action, "--crate-type=" + crate_type)
+    _assert_native_archive(env, action, bundle = crate_type == "staticlib")
     assert_argv_contains_prefix(env, action, "--codegen=linker=")
     return analysistest.end(env)
 
 def _staticlib_bundles_alwayslink_test_impl(ctx):
     env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-    toolchain = _get_toolchain(ctx)
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
+    action = analysistest.target_under_test(env).actions[0]
+    archives = [
+        file
+        for file in action.inputs.to_list()
+        if "/test/unit/native_deps/" in file.path and
+           file.basename.startswith(("alwayslink", "libalwayslink")) and
+           file.basename.endswith((".lo", ".lo.lib"))
+    ]
+    asserts.equals(env, 1, len(archives))
     assert_argv_contains(env, action, "--crate-type=staticlib")
-    if toolchain.target_os == "windows":
-        alwayslink_archive = "alwayslink.lo.lib"
-    else:
-        alwayslink_archive = "libalwayslink{}.lo".format(pic_suffix)
-    assert_argv_contains(env, action, "-lstatic:+verbatim={}".format(alwayslink_archive))
+    if archives:
+        assert_argv_contains(env, action, "-lstatic:+verbatim=" + archives[0].path)
     return analysistest.end(env)
+
+def _cdylib_has_native_libs_test_impl(ctx):
+    return _has_native_libs(ctx, "cdylib")
+
+def _staticlib_has_native_libs_test_impl(ctx):
+    return _has_native_libs(ctx, "staticlib")
 
 def _proc_macro_has_native_libs_test_impl(ctx):
-    env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-    toolchain = _get_toolchain(ctx)
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
-    assert_argv_contains_prefix_suffix(env, action, "-Lnative=", "/native_deps")
-    assert_argv_contains(env, action, "--crate-type=proc-macro")
-    assert_argv_contains(env, action, "-lstatic=native_dep{}".format(pic_suffix))
-    if toolchain.target_os == "windows":
-        if toolchain.target_triple.abi == "msvc":
-            native_link_arg = "-Clink-arg=native_dep.lib"
-        else:
-            native_link_arg = "-Clink-arg=-lnative_dep.lib"
-    else:
-        native_link_arg = "-Clink-arg=-lnative_dep{}".format(pic_suffix)
-    assert_argv_contains(env, action, native_link_arg)
-    assert_argv_contains_prefix(env, action, "--codegen=linker=")
-    return analysistest.end(env)
+    return _has_native_libs(ctx, "proc-macro")
 
 def _bin_has_native_libs_test_impl(ctx):
-    env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-    toolchain = _get_toolchain(ctx)
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
-    assert_argv_contains_prefix_suffix(env, action, "-Lnative=", "/native_deps")
-    assert_argv_contains(env, action, "-lstatic=native_dep{}".format(pic_suffix))
-    if toolchain.target_os == "windows":
-        if toolchain.target_triple.abi == "msvc":
-            native_link_arg = "-Clink-arg=native_dep.lib"
-        else:
-            native_link_arg = "-Clink-arg=-lnative_dep.lib"
-    else:
-        native_link_arg = "-Clink-arg=-lnative_dep{}".format(pic_suffix)
-    assert_argv_contains(env, action, native_link_arg)
-    assert_argv_contains_prefix(env, action, "--codegen=linker=")
-    return analysistest.end(env)
+    return _has_native_libs(ctx, "bin")
 
 def _extract_linker_args(argv):
     return [
@@ -198,203 +166,52 @@ def _extract_linker_args(argv):
         )
     ]
 
-def _bin_has_native_dep_and_alwayslink_test_impl(ctx, use_cc_linker):
+def _native_dep_and_alwayslink_test(ctx, use_cc_linker):
     env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-
+    action = analysistest.target_under_test(env).actions[0]
     toolchain = _get_toolchain(ctx)
-    link_args = _extract_linker_args(action.argv)
     bin_dir = get_bin_dir_from_action(action)
-
-    # Validate bin_dir structure (ignoring ST-{hash} suffix from config transitions)
     _assert_bin_dir_structure(env, ctx, bin_dir, toolchain)
 
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
+    native = _assert_native_archive(env, action, bundle = False)
+    always = [
+        file
+        for file in action.inputs.to_list()
+        if "/test/unit/native_deps/" in file.path and
+           file.basename.startswith(("alwayslink", "libalwayslink")) and
+           file.basename.endswith((".lo", ".lo.lib"))
+    ]
+    asserts.equals(env, 1, len(always))
+    if not native or not always:
+        return analysistest.end(env)
+    always_path = native.rsplit("/", 1)[0] + "/" + always[0].basename
+    prefix = "-Wl," if use_cc_linker else ""
 
-    if toolchain.target_os in ["macos", "darwin"]:
-        if use_cc_linker:
-            # When using CC linker, args are passed with -Wl, prefix as separate arguments
-            want = [
-                "-lstatic=native_dep{}".format(pic_suffix),
-                "-lnative_dep{}".format(pic_suffix),
-                "-Wl,-force_load",
-                "-Wl,{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            ]
-        else:
-            # When using rust-lld directly, args are passed without prefix as separate arguments
-            want = [
-                "-lstatic=native_dep{}".format(pic_suffix),
-                "-lnative_dep{}".format(pic_suffix),
-                "-force_load",
-                "{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            ]
-        assert_list_contains_adjacent_elements(env, link_args, want)
-    elif toolchain.target_os == "windows":
-        if toolchain.target_triple.abi == "msvc":
-            want = [
-                "-lstatic=native_dep",
-                "native_dep.lib",
-                "/WHOLEARCHIVE:{}/test/unit/native_deps/alwayslink.lo.lib".format(bin_dir),
-            ]
-        elif use_cc_linker:
-            want = [
-                "-lstatic=native_dep",
-                "native_dep.lib",
-                "-Wl,--whole-archive",
-                "{}/test/unit/native_deps/alwayslink.lo.lib".format(bin_dir),
-                "-Wl,--no-whole-archive",
-            ]
-        else:
-            want = [
-                "-lstatic=native_dep",
-                "native_dep.lib",
-                "--whole-archive",
-                "{}/test/unit/native_deps/alwayslink.lo.lib".format(bin_dir),
-                "--no-whole-archive",
-            ]
+    if toolchain.target_os == "windows" and toolchain.target_triple.abi == "msvc":
+        whole = ["/WHOLEARCHIVE:" + always_path]
+    elif toolchain.target_os in ("macos", "darwin"):
+        whole = [prefix + "-force_load", prefix + always_path]
     elif toolchain.target_arch == "s390x":
-        want = [
-            "-lstatic=native_dep{}".format(pic_suffix),
-            "link-arg=-Wl,--whole-archive",
-            "link-arg={}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            "link-arg=-Wl,--no-whole-archive",
-        ]
-    elif use_cc_linker:
-        want = [
-            "-lstatic=native_dep{}".format(pic_suffix),
-            "-lnative_dep{}".format(pic_suffix),
-            "-Wl,--whole-archive",
-            "{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            "-Wl,--no-whole-archive",
-        ]
+        whole = ["link-arg=-Wl,--whole-archive", "link-arg=" + always_path, "link-arg=-Wl,--no-whole-archive"]
     else:
-        want = [
-            "-lstatic=native_dep{}".format(pic_suffix),
-            "-lnative_dep{}".format(pic_suffix),
-            "--whole-archive",
-            "{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            "--no-whole-archive",
-        ]
-    assert_list_contains_adjacent_elements(env, link_args, want)
+        whole = [prefix + "--whole-archive", always_path, prefix + "--no-whole-archive"]
+
+    assert_list_contains_adjacent_elements(env, _extract_linker_args(action.argv), ["-llink-arg=" + native, native] + whole)
     return analysistest.end(env)
-
-def _cdylib_has_native_dep_and_alwayslink_test_impl(ctx, use_cc_linker):
-    toolchain = _get_toolchain(ctx)
-
-    env = analysistest.begin(ctx)
-    tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
-
-    linker_args = _extract_linker_args(action.argv)
-    bin_dir = get_bin_dir_from_action(action)
-
-    # Validate bin_dir structure (ignoring ST-{hash} suffix from config transitions)
-    _assert_bin_dir_structure(env, ctx, bin_dir, toolchain)
-
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-    pic_suffix = _get_pic_suffix(ctx, compilation_mode)
-
-    if toolchain.target_os in ["macos", "darwin"]:
-        if use_cc_linker:
-            # When using CC linker, args are passed with -Wl, prefix as separate arguments
-            want = [
-                "-lstatic=native_dep{}".format(pic_suffix),
-                "-lnative_dep{}".format(pic_suffix),
-                "-Wl,-force_load",
-                "-Wl,{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            ]
-        else:
-            # When using rust-lld directly, args are passed without prefix as separate arguments
-            want = [
-                "-lstatic=native_dep{}".format(pic_suffix),
-                "-lnative_dep{}".format(pic_suffix),
-                "-force_load",
-                "{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            ]
-    elif toolchain.target_os == "windows":
-        if toolchain.target_triple.abi == "msvc":
-            want = [
-                "-lstatic=native_dep",
-                "native_dep.lib",
-                "/WHOLEARCHIVE:{}/test/unit/native_deps/alwayslink.lo.lib".format(bin_dir),
-            ]
-        elif use_cc_linker:
-            want = [
-                "-lstatic=native_dep",
-                "native_dep.lib",
-                "-Wl,--whole-archive",
-                "{}/test/unit/native_deps/alwayslink.lo.lib".format(bin_dir),
-                "-Wl,--no-whole-archive",
-            ]
-        else:
-            want = [
-                "-lstatic=native_dep",
-                "native_dep.lib",
-                "--whole-archive",
-                "{}/test/unit/native_deps/alwayslink.lo.lib".format(bin_dir),
-                "--no-whole-archive",
-            ]
-    elif toolchain.target_arch == "s390x":
-        want = [
-            "-lstatic=native_dep{}".format(pic_suffix),
-            "link-arg=-Wl,--whole-archive",
-            "link-arg={}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            "link-arg=-Wl,--no-whole-archive",
-        ]
-    elif use_cc_linker:
-        # CC linker uses -Wl, prefix but arguments are separate
-        want = [
-            "-lstatic=native_dep{}".format(pic_suffix),
-            "-lnative_dep{}".format(pic_suffix),
-            "-Wl,--whole-archive",
-            "{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            "-Wl,--no-whole-archive",
-        ]
-    else:
-        # rust-lld doesn't use -Wl, prefix, so flags and path are separate
-        want = [
-            "-lstatic=native_dep{}".format(pic_suffix),
-            "-lnative_dep{}".format(pic_suffix),
-            "--whole-archive",
-            "{}/test/unit/native_deps/libalwayslink{}.lo".format(bin_dir, pic_suffix),
-            "--no-whole-archive",
-        ]
-    assert_list_contains_adjacent_elements(env, linker_args, want)
-    return analysistest.end(env)
-
-def _get_pic_suffix(ctx, compilation_mode):
-    toolchain = _get_toolchain(ctx)
-    if toolchain.target_os in ["darwin", "macos", "windows"]:
-        return ""
-    return ".pic" if compilation_mode == "opt" else ""
 
 rlib_has_no_native_libs_test = analysistest.make(_rlib_has_no_native_libs_test_impl)
-staticlib_has_native_libs_test = analysistest.make(_staticlib_has_native_libs_test_impl, attrs = {
-    "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-})
-staticlib_bundles_alwayslink_test = analysistest.make(_staticlib_bundles_alwayslink_test_impl, attrs = {
-    "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-})
-cdylib_has_native_libs_test = analysistest.make(_cdylib_has_native_libs_test_impl, attrs = {
-    "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-})
-proc_macro_has_native_libs_test = analysistest.make(_proc_macro_has_native_libs_test_impl, attrs = {
-    "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-})
-bin_has_native_libs_test = analysistest.make(_bin_has_native_libs_test_impl, attrs = {
-    "_linker_preference": attr.label(default = Label("//rust/settings:toolchain_linker_preference")),
-    "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-})
+staticlib_has_native_libs_test = analysistest.make(_staticlib_has_native_libs_test_impl)
+cdylib_has_native_libs_test = analysistest.make(_cdylib_has_native_libs_test_impl)
+proc_macro_has_native_libs_test = analysistest.make(_proc_macro_has_native_libs_test_impl)
+bin_has_native_libs_test = analysistest.make(_bin_has_native_libs_test_impl)
+staticlib_bundles_alwayslink_test = analysistest.make(_staticlib_bundles_alwayslink_test_impl)
 
-def _bin_has_native_dep_and_alwayslink_rust_linker_test_impl(ctx):
-    return _bin_has_native_dep_and_alwayslink_test_impl(ctx, False)
+def _native_dep_and_alwayslink_rust_linker_test_impl(ctx):
+    return _native_dep_and_alwayslink_test(ctx, False)
 
-bin_has_native_dep_and_alwayslink_rust_linker_test = analysistest.make(
-    _bin_has_native_dep_and_alwayslink_rust_linker_test_impl,
+native_dep_and_alwayslink_rust_linker_test = analysistest.make(
+    _native_dep_and_alwayslink_rust_linker_test_impl,
     attrs = {
-        "_linker_preference": attr.label(default = Label("//rust/settings:toolchain_linker_preference")),
         "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
     },
     config_settings = {
@@ -404,42 +221,12 @@ bin_has_native_dep_and_alwayslink_rust_linker_test = analysistest.make(
     },
 )
 
-def _bin_has_native_dep_and_alwayslink_cc_linker_test_impl(ctx):
-    return _bin_has_native_dep_and_alwayslink_test_impl(ctx, True)
+def _native_dep_and_alwayslink_cc_linker_test_impl(ctx):
+    return _native_dep_and_alwayslink_test(ctx, True)
 
-bin_has_native_dep_and_alwayslink_cc_linker_test = analysistest.make(
-    _bin_has_native_dep_and_alwayslink_cc_linker_test_impl,
+native_dep_and_alwayslink_cc_linker_test = analysistest.make(
+    _native_dep_and_alwayslink_cc_linker_test_impl,
     attrs = {
-        "_linker_preference": attr.label(default = Label("//rust/settings:toolchain_linker_preference")),
-        "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-    },
-    config_settings = {
-        str(Label("//rust/settings:toolchain_linker_preference")): "cc",
-    },
-)
-
-def _cdylib_has_native_dep_and_alwayslink_rust_linker_test_impl(ctx):
-    return _cdylib_has_native_dep_and_alwayslink_test_impl(ctx, False)
-
-cdylib_has_native_dep_and_alwayslink_rust_linker_test = analysistest.make(
-    _cdylib_has_native_dep_and_alwayslink_rust_linker_test_impl,
-    attrs = {
-        "_linker_preference": attr.label(default = Label("//rust/settings:toolchain_linker_preference")),
-        "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
-    },
-    config_settings = {
-        str(Label("//rust/settings:toolchain_linker_preference")): "rust",
-        "//command_line_option:collect_code_coverage": False,
-    },
-)
-
-def _cdylib_has_native_dep_and_alwayslink_cc_linker_test_impl(ctx):
-    return _cdylib_has_native_dep_and_alwayslink_test_impl(ctx, True)
-
-cdylib_has_native_dep_and_alwayslink_cc_linker_test = analysistest.make(
-    _cdylib_has_native_dep_and_alwayslink_cc_linker_test_impl,
-    attrs = {
-        "_linker_preference": attr.label(default = Label("//rust/settings:toolchain_linker_preference")),
         "_toolchain": attr.label(default = Label("//rust/toolchain:current_rust_toolchain")),
     },
     config_settings = {
@@ -516,9 +303,6 @@ def _native_dep_test():
         deps = [":native_dep", ":alwayslink"],
     )
 
-    # Note: cdylib tests use the same target but we'll force the setting via config_setting
-    # The test will check the _linker_preference build setting to determine expected behavior
-
     rlib_has_no_native_libs_test(
         name = "rlib_has_no_native_libs_test",
         target_under_test = ":rlib_has_no_native_dep",
@@ -543,7 +327,7 @@ def _native_dep_test():
         name = "bin_has_native_libs_test",
         target_under_test = ":bin_has_native_dep",
     )
-    bin_has_native_dep_and_alwayslink_rust_linker_test(
+    native_dep_and_alwayslink_rust_linker_test(
         name = "bin_has_native_dep_and_alwayslink_rust_linker_test",
         target_under_test = ":bin_has_native_dep_and_alwayslink",
         # TODO: https://github.com/bazelbuild/rules_rust/issues/390
@@ -555,11 +339,11 @@ def _native_dep_test():
             "//conditions:default": [],
         }),
     )
-    bin_has_native_dep_and_alwayslink_cc_linker_test(
+    native_dep_and_alwayslink_cc_linker_test(
         name = "bin_has_native_dep_and_alwayslink_cc_linker_test",
         target_under_test = ":bin_has_native_dep_and_alwayslink",
     )
-    cdylib_has_native_dep_and_alwayslink_rust_linker_test(
+    native_dep_and_alwayslink_rust_linker_test(
         name = "cdylib_has_native_dep_and_alwayslink_rust_linker_test",
         target_under_test = ":cdylib_has_native_dep_and_alwayslink",
         # TODO: https://github.com/bazelbuild/rules_rust/issues/390
@@ -571,7 +355,7 @@ def _native_dep_test():
             "//conditions:default": [],
         }),
     )
-    cdylib_has_native_dep_and_alwayslink_cc_linker_test(
+    native_dep_and_alwayslink_cc_linker_test(
         name = "cdylib_has_native_dep_and_alwayslink_cc_linker_test",
         target_under_test = ":cdylib_has_native_dep_and_alwayslink",
     )

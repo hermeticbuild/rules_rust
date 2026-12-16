@@ -193,6 +193,18 @@ int main(int argc, char** argv, char** envp) {
   }
 #endif
 
+  // Match process_wrapper: compiler options are unconditional; language
+  // features are controlled by -Zallow-features.
+  // https://doc.rust-lang.org/unstable-book/compiler-environment-variables/RUSTC_BOOTSTRAP.html
+#if defined(_WIN32)
+  if (_putenv_s("RUSTC_BOOTSTRAP", "1") != 0) {
+#else
+  if (setenv("RUSTC_BOOTSTRAP", "1", 1) != 0) {
+#endif
+    std::perror("bootstrap_process_wrapper: set RUSTC_BOOTSTRAP");
+    return 1;
+  }
+
   std::vector<char*> exec_argv = build_exec_argv(command_args);
 
 #if defined(_WIN32)

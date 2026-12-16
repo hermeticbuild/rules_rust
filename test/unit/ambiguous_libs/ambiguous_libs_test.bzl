@@ -21,17 +21,31 @@ def _ambiguous_deps_test_impl(ctx):
     tut = analysistest.target_under_test(env)
     rustc_action = [action for action in tut.actions if action.mnemonic == "Rustc"][0]
 
-    # We depend on two C++ libraries named "native_dep", which we need to pass to the command line
-    # in the form of "-lstatic=native-dep-{hash} "-lstatic=native-dep-{hash}.pic.
-    link_args = [arg for arg in rustc_action.argv if arg.startswith("-lstatic=native_dep-")]
+    crate_type = _get_crate_info(tut).type
+    prefix = "-lstatic:+verbatim=" if crate_type == "staticlib" else "-llink-arg="
+    link_args = [
+        arg[len(prefix):]
+        for arg in rustc_action.argv
+        if arg.startswith(prefix) and "/ambiguous_libs/" in arg
+    ]
     asserts.equals(env, 2, len(link_args))
-    asserts.false(env, link_args[0] == link_args[1])
+    asserts.true(env, any(["/first_dep/" in arg for arg in link_args]))
+    asserts.true(env, any(["/second_dep/" in arg for arg in link_args]))
+    asserts.equals(env, link_args[0].split("/")[-1], link_args[1].split("/")[-1])
+    if crate_type == "staticlib":
+        asserts.true(env, "-Lnative=." in rustc_action.argv)
+    else:
+        for arg in link_args:
+            asserts.true(env, "-Clink-arg=" + arg in rustc_action.argv)
 
-    for_shared_library = _get_crate_info(tut).type in ("dylib", "cdylib", "proc-macro")
-    extension = _get_pic_suffix(ctx, for_shared_library)
-
-    asserts.true(env, link_args[0].endswith(extension))
-    asserts.true(env, link_args[1].endswith(extension))
+    for_shared_library = crate_type in ("dylib", "cdylib", "proc-macro")
+    pic_suffix = _get_pic_suffix(ctx, for_shared_library)
+    if pic_suffix:
+        for arg in link_args:
+            asserts.true(env, arg.endswith(pic_suffix + ".a"))
+    for action in tut.actions:
+        for output in action.outputs.to_list():
+            asserts.false(env, "/_ambiguous_libs/" in output.path)
 
     return analysistest.end(env)
 

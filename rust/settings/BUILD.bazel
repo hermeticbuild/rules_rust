@@ -32,7 +32,6 @@ load(
     "per_crate_rustc_flag",
     "pipelined_compilation",
     "rename_first_party_crates",
-    "require_explicit_unstable_features",
     "rustc_output_diagnostics",
     "rustfmt_toml",
     "skip_fission_for_rust",
@@ -128,8 +127,6 @@ per_crate_rustc_flag()
 pipelined_compilation()
 
 rename_first_party_crates()
-
-require_explicit_unstable_features()
 
 rustc_output_diagnostics()
 

@@ -706,130 +706,6 @@ def apple_deployment_target_env(link_args):
         return {}
     return {var: version}
 
-def symlink_for_ambiguous_lib(actions, toolchain, crate_info, lib):
-    """Constructs a disambiguating symlink for a library dependency.
-
-    Args:
-      actions (Actions): The rule's context actions object.
-      toolchain: The Rust toolchain object.
-      crate_info (CrateInfo): The target crate's info.
-      lib (File): The library to symlink to.
-
-    Returns:
-      (File): The disambiguating symlink for the library.
-    """
-    # FIXME: Once the relative order part of the native-link-modifiers rustc
-    # feature is stable, we should be able to eliminate the need to construct
-    # symlinks by passing the full paths to the libraries.
-    # https://github.com/rust-lang/rust/issues/81490.
-
-    # Take the absolute value of hash() since it could be negative.
-    path_hash = abs(hash(lib.path))
-    lib_name = get_lib_name_for_windows(lib) if toolchain.target_abi == "msvc" else get_lib_name_default(lib)
-
-    if toolchain.target_abi == "msvc":
-        prefix = ""
-        extension = ".lib"
-    elif lib_name.endswith(".pic"):
-        # Strip the .pic suffix
-        lib_name = lib_name[:-4]
-        prefix = "lib"
-        extension = ".pic.a"
-    else:
-        prefix = "lib"
-        extension = ".a"
-
-    # Ensure the symlink follows the lib<name>.a pattern on Unix-like platforms
-    # or <name>.lib on Windows.
-    # Add a hash of the original library path to disambiguate libraries with the same basename.
-    symlink_name = "{}{}-{}{}".format(prefix, lib_name, path_hash, extension)
-
-    # Add the symlink to a target crate-specific _ambiguous_libs/ subfolder,
-    # to avoid possible collisions with sibling crates that may depend on the
-    # same ambiguous libraries.
-    symlink = actions.declare_file("_ambiguous_libs/" + crate_info.output.basename + "/" + symlink_name)
-    actions.symlink(
-        output = symlink,
-        target_file = lib,
-        progress_message = "Creating symlink to ambiguous lib: {}".format(lib.path),
-    )
-    return symlink
-
-def _disambiguate_libs(actions, toolchain, crate_info, linker_inputs, use_pic):
-    """Constructs disambiguating symlinks for ambiguous library dependencies.
-
-    The symlinks are all created in a _ambiguous_libs/ subfolder specific to
-    the target crate to avoid possible collisions with sibling crates that may
-    depend on the same ambiguous libraries.
-
-    Args:
-      actions (Actions): The rule's context actions object.
-      toolchain: The Rust toolchain object.
-      crate_info (CrateInfo): The target crate's info.
-      linker_inputs (list[LinkerInput]): The target crate's native linker inputs.
-      use_pic: (boolean): Whether the build should use PIC.
-
-    Returns:
-      dict[File, File]: A mapping from ambiguous library artifacts to their
-        disambiguating symlink.
-    """
-    # FIXME: Once the relative order part of the native-link-modifiers rustc
-    # feature is stable, we should be able to eliminate the need to construct
-    # symlinks by passing the full paths to the libraries.
-    # https://github.com/rust-lang/rust/issues/81490.
-
-    # A dictionary from ambiguous library artifacts to their corresponding
-    # symlinks.
-    ambiguous_libs = {}
-
-    # A dictionary maintaining a mapping from preferred library name to the
-    # last visited artifact with that name.
-    visited_libs = {}
-    for link_input in linker_inputs:
-        for lib in link_input.libraries:
-            # FIXME: Dynamic libs are not disambiguated right now, there are
-            # cases where those have a non-standard name with version (e.g.,
-            # //test/unit/versioned_libs). We hope that the link modifiers
-            # stabilization will come before we need to make this work.
-            if _is_dylib(lib):
-                continue
-            artifact = get_preferred_artifact(lib, use_pic)
-            name = get_lib_name_for_windows(artifact) if toolchain.target_os.startswith("windows") else get_lib_name_default(artifact)
-
-            # On Linux-like platforms, normally library base names start with
-            # `lib`, following the pattern `lib[name].(a|lo)` and we pass
-            # -lstatic=name.
-            # On Windows, the base name looks like `name.lib` and we pass
-            # -lstatic=name.
-            # FIXME: Under the native-link-modifiers unstable rustc feature,
-            # we could use -lstatic:+verbatim instead.
-            needs_symlink_to_standardize_name = (
-                toolchain.target_os.startswith(("linux", "mac", "darwin")) and
-                artifact.basename.endswith(".a") and not artifact.basename.startswith("lib")
-            ) or (
-                toolchain.target_os.startswith("windows") and not artifact.basename.endswith(".lib")
-            )
-
-            # Detect cases where we need to disambiguate library dependencies
-            # by constructing symlinks.
-            if (
-                needs_symlink_to_standardize_name or
-                # We have multiple libraries with the same name.
-                (name in visited_libs and visited_libs[name].path != artifact.path)
-            ):
-                # Disambiguate the previously visited library (if we just detected
-                # that it is ambiguous) and the current library. Key by `File`
-                # identity to distinguish configurations without depending on
-                # exec paths rewritten by Bazel's path mapping.
-                if name in visited_libs:
-                    old_artifact = visited_libs[name]
-                    if old_artifact not in ambiguous_libs:
-                        ambiguous_libs[old_artifact] = symlink_for_ambiguous_lib(actions, toolchain, crate_info, old_artifact)
-                ambiguous_libs[artifact] = symlink_for_ambiguous_lib(actions, toolchain, crate_info, artifact)
-
-            visited_libs[name] = artifact
-    return ambiguous_libs
-
 def _depend_on_metadata(crate_info, depend_on_metadata = None):
     """Determines if we can depend on metadata for this crate.
 
@@ -927,7 +803,6 @@ def collect_inputs(
             - (File): An optional path to a generated environment file from a `cargo_build_script` target
             - (depset[File]): All direct and transitive build flag files from the current build info
             - (list[File]): Linkstamp outputs
-            - (dict[File, File]): Ambiguous libs, see `_disambiguate_libs`.
     """
     linker_script = getattr(file, "linker_script", None)
 
@@ -942,31 +817,11 @@ def collect_inputs(
         linker_depset = cc_toolchain._linker_files
     else:
         linker_depset = cc_toolchain.linker_files()
-    compilation_mode = ctx.var["COMPILATION_MODE"]
-
-    use_pic = should_use_pic(
-        cc_toolchain = cc_toolchain,
-        feature_configuration = feature_configuration,
-        crate_type = crate_info.type,
-        compilation_mode = compilation_mode,
-        toolchain = toolchain,
-    )
 
     # Pass linker inputs only for linking-like actions, not for example where
     # the output is rlib. This avoids quadratic behavior where transitive noncrates are
     # flattened on each transitive rust_library dependency.
-    is_linking_action = crate_info.type not in ("lib", "rlib") or force_link_inputs
-
-    libs_from_linker_inputs = []
-    ambiguous_libs = {}
-    if is_linking_action:
-        linker_inputs = dep_info.transitive_noncrates.to_list()
-        ambiguous_libs = _disambiguate_libs(ctx.actions, toolchain, crate_info, linker_inputs, use_pic)
-        libs_from_linker_inputs = _collect_libs_from_linker_inputs(linker_inputs, use_pic) + [
-            additional_input
-            for linker_input in linker_inputs
-            for additional_input in linker_input.additional_inputs
-        ] + ambiguous_libs.values()
+    needs_native_link_inputs = (crate_info.type not in ("lib", "rlib") or force_link_inputs) and not experimental_use_cc_common_link
 
     # Compute linkstamps. Use the inputs of the binary as inputs to the
     # linkstamp action to ensure linkstamps are rebuilt whenever binary inputs
@@ -998,8 +853,20 @@ def collect_inputs(
     if hasattr(files, "macos_sdkroot"):
         nolinkstamp_compile_direct_inputs += files.macos_sdkroot
 
-    if runtime_libs == None:
-        runtime_libs = get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_info.type, resolve_cc_runtime_linkage(ctx))
+    if needs_native_link_inputs:
+        use_pic = should_use_pic(
+            cc_toolchain = cc_toolchain,
+            feature_configuration = feature_configuration,
+            crate_type = crate_info.type,
+            compilation_mode = ctx.var["COMPILATION_MODE"],
+            toolchain = toolchain,
+        )
+        linker_inputs = dep_info.transitive_noncrates.to_list()
+        nolinkstamp_compile_direct_inputs.extend(_collect_libs_from_linker_inputs(linker_inputs, use_pic))
+        for linker_input in linker_inputs:
+            nolinkstamp_compile_direct_inputs.extend(linker_input.additional_inputs)
+        if runtime_libs == None:
+            runtime_libs = get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_info.type, resolve_cc_runtime_linkage(ctx))
 
     if sysroot_files == None:
         toolchain_files = [toolchain.compile_files]
@@ -1007,16 +874,13 @@ def collect_inputs(
         toolchain_files = [sysroot_files, toolchain.support_files]
 
     nolinkstamp_compile_inputs = depset(
-        nolinkstamp_compile_direct_inputs +
-        ([] if experimental_use_cc_common_link else libs_from_linker_inputs),
+        nolinkstamp_compile_direct_inputs,
         transitive = [
             crate_info.srcs,
             transitive_crate_outputs,
             crate_info.compile_data,
             dep_info.transitive_proc_macro_data,
-        ] + toolchain_files + ([] if experimental_use_cc_common_link or not is_linking_action else [
-            runtime_libs,
-        ]) + ([linker_depset] if is_linking_action and not experimental_use_cc_common_link else []),
+        ] + toolchain_files + ([runtime_libs] if needs_native_link_inputs else []) + ([linker_depset] if needs_native_link_inputs else []),
     )
 
     # Register linkstamps when linking with rustc (when linking with
@@ -1075,7 +939,7 @@ def collect_inputs(
         build_env_files = list(build_env_files)
         build_env_files.append(build_env_file)
     compile_inputs = depset(build_env_files + lint_files, transitive = [build_script_compile_inputs, compile_inputs])
-    return compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs
+    return compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs
 
 def _will_emit_object_file(emit):
     for e in emit:
@@ -1122,14 +986,9 @@ def _should_add_oso_prefix(toolchain):
 def _extract_allowed_unstable_features_from_flags(rust_flags, all_allowed_unstable_features):
     other_flags = []
     for flag in rust_flags:
-        if type(flag) == "string":
-            if flag.startswith("-Zallow-features="):
-                all_allowed_unstable_features.extend(flag.removeprefix("-Zallow-features=").split(","))
-            else:
-                other_flags.append(flag)
+        if type(flag) == "string" and flag.startswith("-Zallow-features="):
+            all_allowed_unstable_features.extend(flag.removeprefix("-Zallow-features=").split(","))
         else:
-            # It's a tuple/list (format_string, File), or at least not a string.
-            # We assume it's not a -Zallow-features flag.
             other_flags.append(flag)
     return other_flags
 
@@ -1168,7 +1027,6 @@ def construct_arguments(
         crate_info,
         dep_info,
         linkstamp_outs,
-        ambiguous_libs,
         output_hash,
         rust_flags,
         out_dir,
@@ -1187,9 +1045,7 @@ def construct_arguments(
         build_metadata = False,
         depend_on_metadata = None,
         skip_expanding_rustc_env = False,
-        require_explicit_unstable_features = False,
         always_use_param_file = False,
-        inject_allow_features_guardrail = False,
         error_format = None,
         allowed_unstable_rust_features = None,
         link_std_dylib = None,
@@ -1208,16 +1064,14 @@ def construct_arguments(
         crate_info (CrateInfo): The CrateInfo provider of the target crate
         dep_info (DepInfo): The DepInfo provider of the target crate
         linkstamp_outs (list): Linkstamp outputs of native dependencies
-        ambiguous_libs (dict): Ambiguous libs, see `_disambiguate_libs`
         output_hash (str): The hashed path of the crate root
         rust_flags (list or Args): Additional flags to pass to rustc. Accepts
             either a plain `list[str | (str, File)]` (folded into the main
             `rustc_flags` `Args` so flags intermix with the rest of the
             command line, with any `-Zallow-features=` entries extracted and
             merged with `unstable_rust_features_config`) or a
-            `ctx.actions.args()` `Args` object (returned on the `args` struct
-            as `extra_rustc_flags` and appended to `args.all` as a separate
-            entry, since `Args` cannot be merged with one another). The
+            `ctx.actions.args()` `Args` object (appended to `args.all` as a
+            separate entry, since `Args` cannot be merged with one another). The
             `Args` form is opaque at analysis time, so any
             `-Zallow-features=` it carries passes through to rustc
             unchanged — callers that need it merged with
@@ -1266,8 +1120,6 @@ def construct_arguments(
             `True` for actions that only emit metadata, `False` to force objects even if metadata is
             available, `None` to infer it from the crate type.
         skip_expanding_rustc_env (bool): Whether to skip expanding CrateInfo.rustc_env_attr
-        require_explicit_unstable_features (bool): Whether to require all unstable features to be explicitly opted in to using `-Zallow-features=...`.
-        inject_allow_features_guardrail (bool): When True, inject `-Zallow-features=` alongside `-Zno-codegen` to prevent silent unstable-feature enablement via RUSTC_BOOTSTRAP=1. Disabled on nightly toolchains (where unstable features are already allowed by default) and when the user manages bootstrap/allow-features themselves; gated in rustc_compile_action.
         error_format (str, optional): Error format to pass to the `--error-format` command line argument. If set to None, uses the "_error_format" entry in `attr`.
         allowed_unstable_rust_features (list, optional): List of unstable Rust language features allowed for this target.
         link_std_dylib (bool, optional): Whether to dynamically link the Rust standard library using
@@ -1417,6 +1269,10 @@ def construct_arguments(
     rustc_flags.add(crate_info.name, format = "--crate-name=%s")
     rustc_flags.add(crate_info.type, format = "--crate-type=%s")
 
+    # Ordered native archive paths require the unstable link-arg library kind.
+    # https://github.com/rust-lang/rust/issues/99427
+    rustc_flags.add("-Zunstable-options")
+
     if error_format == None:
         error_format = get_error_format(attr, "_error_format")
 
@@ -1439,27 +1295,11 @@ def construct_arguments(
         error_format = "json"
 
     if build_metadata:
-        # RUSTC_BOOTSTRAP=1 is set on the action env in rustc_compile_action,
-        # required for -Zno-codegen on stable/beta rustc. -Zallow-features=
-        # (empty list) blocks all #![feature(...)] attributes to prevent the
-        # bootstrap env from silently enabling unstable language features in
-        # user code. The latter is gated on inject_allow_features_guardrail,
-        # which is False on nightly (unstable features already allowed) and
-        # when the user manages bootstrap/allow-features themselves.
         rustc_flags.add("-Zno-codegen")
-        if inject_allow_features_guardrail:
-            rustc_flags.add("-Zallow-features=")
         if crate_info.rustc_rmeta_output:
             process_wrapper_flags.add("--output-file", crate_info.rustc_rmeta_output)
     elif crate_info.rustc_output:
         process_wrapper_flags.add("--output-file", crate_info.rustc_output)
-
-    if not build_metadata and bool(crate_info.metadata) and inject_allow_features_guardrail:
-        # Mirror the metadata action's -Zallow-features= so the bootstrap env
-        # does not silently enable unstable language features on the full
-        # compile. Gated on inject_allow_features_guardrail (computed in
-        # rustc_compile_action via _user_manages_bootstrap).
-        rustc_flags.add("-Zallow-features=")
 
     rustc_flags.add(error_format, format = "--error-format=%s")
 
@@ -1687,7 +1527,6 @@ def construct_arguments(
             rustc_flags,
             dep_info,
             linkstamp_outs,
-            ambiguous_libs,
             native_link_crate_type,
             toolchain,
             cc_toolchain,
@@ -1798,19 +1637,10 @@ def construct_arguments(
     if hasattr(ctx.attr, "_extra_exec_rustc_env") and is_exec_configuration(ctx):
         env.update(ctx.attr._extra_exec_rustc_env[ExtraExecRustcEnvInfo].extra_exec_rustc_env)
 
-    if toolchain._bootstrapping and remap_path_prefix != None:
-        # -Zremap-cwd-prefix is unstable. Respect explicit RUSTC_BOOTSTRAP values;
-        # otherwise limit the opt-in to this bootstrap crate.
-        env.setdefault("RUSTC_BOOTSTRAP", ctx.configuration.default_shell_env.get("RUSTC_BOOTSTRAP", crate_info.name))
-
-    # Strip any `-Zallow-features=` entries out of the toolchain's extra
-    # rustc flags into `all_allowed_unstable_features` and, when
-    # `unstable_rust_features_config` is configured to a concrete list,
-    # re-emit a single deduplicated `-Zallow-features=<merged>` arg so
-    # the union of toolchain-wide, target-level, and config-level
-    # features is enforced. When the config is unset or `__all__`,
-    # stripped features are silently dropped — matching the historical
-    # behavior where `__all__` (or no config) means "no restriction".
+    # Merge explicit feature lists once. An unset config or __all__ is unrestricted.
+    # https://doc.rust-lang.org/unstable-book/compiler-flags/allow-features.html
+    if type(rust_flags) != "Args":
+        rust_flags = _extract_allowed_unstable_features_from_flags(rust_flags, all_allowed_unstable_features)
     extra_rustc_flags = _extract_allowed_unstable_features_from_flags(
         collect_extra_rustc_flags(ctx, toolchain, crate_info.root, crate_info.type),
         all_allowed_unstable_features,
@@ -1819,9 +1649,6 @@ def construct_arguments(
         deduped_allowed = {f: None for f in all_allowed_unstable_features}.keys()
         extra_rustc_flags.append("-Zallow-features=" + ",".join(deduped_allowed))
 
-        # require_explicit_unstable_features makes no sense when all features are allowed anyway
-        if require_explicit_unstable_features:
-            process_wrapper_flags.add("--require-explicit-unstable-features", "true")
     rustc_flags.add_all(extra_rustc_flags, map_each = map_flag)
     rustc_flags.add_all(tool_flags, map_each = map_flag)
 
@@ -1834,10 +1661,8 @@ def construct_arguments(
     # `rust_flags` is either a plain `list[str | (format_string, File)]` or a
     # `ctx.actions.args()` `Args` object.
     #
-    # - Lists are folded into the main `rustc_flags` `Args` here, with any
-    #   `-Zallow-features=` entries extracted into
-    #   `all_allowed_unstable_features` so they can be merged with
-    #   `unstable_rust_features_config` and re-emitted as a single arg below.
+    # - Lists are folded into the main `rustc_flags` `Args` here. Their
+    #   `-Zallow-features=` entries were merged with the configured list above.
     #
     # - `Args` inputs cannot be merged with another `Args` and are opaque at
     #   analysis time, so we capture the caller's `Args` here and append it as a
@@ -1850,7 +1675,7 @@ def construct_arguments(
     if type(rust_flags) == "Args":
         rust_flags_args = rust_flags
     elif rust_flags:
-        for flag in _extract_allowed_unstable_features_from_flags(rust_flags, all_allowed_unstable_features):
+        for flag in rust_flags:
             if type(flag) in ["tuple", "list"] and len(flag) == 2:
                 rustc_flags.add_all(
                     [flag[1]],
@@ -1878,11 +1703,8 @@ def construct_arguments(
     # Needed for bzlmod-aware runfiles resolution.
     env["REPOSITORY_NAME"] = ctx.label.workspace_name
 
-    # Create a struct which keeps the arguments separate so each may be tuned or
-    # replaced where necessary. `Args` objects cannot be merged with one
-    # another, so a caller-supplied `rust_flags` `Args` lives on the
-    # struct as `extra_rustc_flags` and is appended to `all` so it
-    # survives independently end-to-end.
+    # Keep Args separate so callers can adjust them. Caller-supplied Args
+    # cannot be merged with rustc_flags and must be appended independently.
     all_args = [process_wrapper_flags, rustc_path, rustc_flags]
     if rust_flags_args != None:
         all_args.append(rust_flags_args)
@@ -1906,50 +1728,11 @@ def construct_arguments(
         dsymutil_files = dsymutil_files,
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
-        extra_rustc_flags = rust_flags_args,
         supports_path_mapping = not target_has_location_expansion,
         all = all_args,
     )
 
     return args, env
-
-def _flag_is_allow_features(argv, index):
-    """Returns True if the flag at argv[index] is a -Zallow-features flag.
-
-    Handles three forms rustc accepts:
-    - "-Zallow-features=..."
-    - "-Zallow-features" followed by the value in the next token
-    - "-Z" followed by "allow-features[=...]" in the next token
-    """
-    flag = argv[index]
-    if flag == "-Zallow-features" or flag.startswith("-Zallow-features="):
-        return True
-    if flag == "-Z" and index + 1 < len(argv):
-        next_tok = argv[index + 1]
-        if next_tok == "allow-features" or next_tok.startswith("allow-features="):
-            return True
-    return False
-
-def _user_manages_bootstrap(ctx, attr, env_before_inject, collected_extra_flags):
-    """Return True if the user has set RUSTC_BOOTSTRAP or -Zallow-features themselves.
-
-    When True, rules_rust skips auto-injecting both RUSTC_BOOTSTRAP=1 and
-    -Zallow-features= for this target, treating the user's configuration as
-    authoritative.
-    """
-    if "RUSTC_BOOTSTRAP" in env_before_inject:
-        return True
-
-    attr_flags = getattr(attr, "rustc_flags", []) or []
-    for i in range(len(attr_flags)):
-        if _flag_is_allow_features(attr_flags, i):
-            return True
-
-    for i in range(len(collected_extra_flags)):
-        if _flag_is_allow_features(collected_extra_flags, i):
-            return True
-
-    return False
 
 def collect_extra_rustc_flags(ctx, toolchain, crate_root, crate_type):
     """Gather all 'extra' rustc flags from the target's attributes and toolchain.
@@ -2170,7 +1953,7 @@ def rustc_compile(
         collect_linkstamps = crate_info.type in ("bin", "cdylib", "proc-macro") and not experimental_use_cc_common_link,
     )
     extra_unsupported_features = [RUST_LINK_CC_FEATURE]
-    if crate_info.type in ["bin", "cdylib"] and dep_info.transitive_noncrates.to_list():
+    if crate_info.type in ["bin", "cdylib"] and dep_info.transitive_noncrates:
         # One or more of the transitive deps is a cc_library / cc_import
         extra_unsupported_features = []
     cc_toolchain, feature_configuration = find_cc_toolchain(
@@ -2237,7 +2020,7 @@ def rustc_compile(
     sysroot = None
     if rust_toolchain._toolchain_generated_sysroot and tool_file == rust_toolchain.rustc:
         sysroot = getattr(rust_toolchain, "rustc_sysroot", None)
-    compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs = collect_inputs(
+    compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs = collect_inputs(
         ctx = ctx,
         sysroot_files = sysroot.files if sysroot else None,
         file = file,
@@ -2254,8 +2037,6 @@ def rustc_compile(
         runtime_libs = runtime_libs,
     )
 
-    compile_inputs_metadata = compile_inputs
-
     # Metadata is emitted by a separate -Zno-codegen action. The full action
     # emits the linked crate unless cc_common.link does, and emits output_o
     # when output_o is declared.
@@ -2269,16 +2050,6 @@ def rustc_compile(
     # By default this is crate_info.output. If cc_common.link is used, this is
     # output_o because cc_common.link produces crate_info.output.
     outputs = [output_o] if use_cc_common_link else [crate_info.output]
-
-    # Determine whether to pass `--require-explicit-unstable-features true` to the process wrapper:
-    require_explicit_unstable_features = False
-    if hasattr(attr, "require_explicit_unstable_features"):
-        if attr.require_explicit_unstable_features == 0:
-            require_explicit_unstable_features = False
-        elif attr.require_explicit_unstable_features == 1:
-            require_explicit_unstable_features = True
-        elif attr.require_explicit_unstable_features == -1:
-            require_explicit_unstable_features = rust_toolchain.require_explicit_unstable_features
 
     # Without a C++ toolchain, check --fission independently of C++ features.
     if not cc_toolchain and not rust_toolchain._skip_fission_for_rust and cc_helper.should_create_per_object_debug_info(
@@ -2319,34 +2090,6 @@ def rustc_compile(
     else:
         link_std_dylib = rust_toolchain._link_std_dylib
 
-    # Build the env snapshot used to detect a user-managed RUSTC_BOOTSTRAP before
-    # any rules_rust-injected values are added. Matches the merge order in the
-    # main env assembly below.
-    env_before_inject = dict(ctx.configuration.default_shell_env)
-    env_before_inject.update(crate_info.rustc_env)
-    if hasattr(attr, "_extra_rustc_env") and not is_exec_configuration(ctx):
-        env_before_inject.update(
-            attr._extra_rustc_env[ExtraRustcEnvInfo].extra_rustc_env,
-        )
-
-    collected_extra_flags = collect_extra_rustc_flags(
-        ctx,
-        rust_toolchain,
-        crate_info.root,
-        crate_info.type,
-    )
-
-    user_manages_bootstrap = _user_manages_bootstrap(
-        ctx,
-        attr,
-        env_before_inject,
-        collected_extra_flags,
-    )
-    inject_allow_features_guardrail = (
-        not user_manages_bootstrap and
-        rust_toolchain.channel != "nightly"
-    )
-
     args, env_from_args = construct_arguments(
         ctx = ctx,
         attr = attr,
@@ -2361,7 +2104,6 @@ def rustc_compile(
         crate_info = crate_info,
         dep_info = dep_info,
         linkstamp_outs = linkstamp_outs,
-        ambiguous_libs = ambiguous_libs,
         output_hash = output_hash,
         rust_flags = rust_flags,
         out_dir = out_dir,
@@ -2371,11 +2113,9 @@ def rustc_compile(
         force_all_deps_direct = force_all_deps_direct,
         use_json_output = bool(build_metadata) or bool(rustc_output) or bool(rustc_rmeta_output),
         skip_expanding_rustc_env = skip_expanding_rustc_env,
-        require_explicit_unstable_features = require_explicit_unstable_features,
         # _spawnvp in bootstrap_process_wrapper does not preserve embedded
         # quotes in direct Windows arguments. rustc reads them from a response file.
         always_use_param_file = rust_toolchain._bootstrapping,
-        inject_allow_features_guardrail = inject_allow_features_guardrail,
         allowed_unstable_rust_features = allowed_unstable_rust_features,
         link_std_dylib = link_std_dylib,
         runtime_libs = runtime_libs,
@@ -2399,7 +2139,6 @@ def rustc_compile(
             crate_info = crate_info,
             dep_info = dep_info,
             linkstamp_outs = linkstamp_outs,
-            ambiguous_libs = ambiguous_libs,
             output_hash = output_hash,
             rust_flags = rust_flags,
             out_dir = out_dir,
@@ -2409,8 +2148,6 @@ def rustc_compile(
             use_json_output = True,
             build_metadata = True,
             skip_expanding_rustc_env = skip_expanding_rustc_env,
-            require_explicit_unstable_features = require_explicit_unstable_features,
-            inject_allow_features_guardrail = inject_allow_features_guardrail,
             allowed_unstable_rust_features = allowed_unstable_rust_features,
             link_std_dylib = link_std_dylib,
             runtime_libs = runtime_libs,
@@ -2421,15 +2158,6 @@ def rustc_compile(
 
     # this is the final list of env vars
     env.update(env_from_args)
-
-    if build_metadata and inject_allow_features_guardrail:
-        # RUSTC_BOOTSTRAP=1 is required for -Zno-codegen on stable/beta rustc, and
-        # must be set on both the metadata and full actions for SVH compatibility
-        # (since RUSTC_BOOTSTRAP affects the crate hash). Skipped on nightly
-        # toolchains (where -Zno-codegen works without bootstrap) and when the
-        # user manages RUSTC_BOOTSTRAP or -Zallow-features themselves (escape
-        # hatch).
-        env["RUSTC_BOOTSTRAP"] = "1"
     env.update(extra_env)
 
     if stamp:
@@ -2469,7 +2197,6 @@ def rustc_compile(
         if args_metadata:
             args_metadata.process_wrapper_flags.add("--resolved-env-file", resolved_env)
             args_metadata.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
-            compile_inputs_metadata = depset(stamp_inputs, transitive = [compile_inputs_metadata])
 
     # For a cdylib that might be added as a dependency to a cc_* target on Windows, it is important to include the
     # interface library that rustc generates in the output files.
@@ -2548,7 +2275,7 @@ def rustc_compile(
         if args_metadata:
             ctx.actions.run(
                 executable = process_wrapper,
-                inputs = compile_inputs_metadata,
+                inputs = compile_inputs,
                 outputs = [build_metadata] + [x for x in [rustc_rmeta_output] if x],
                 env = env,
                 arguments = args_metadata.all,
@@ -3657,249 +3384,96 @@ def _get_crate_metadata_dirname(crate):
         return crate.metadata.dirname
     return None
 
-def portable_link_flags(
-        lib,
-        use_pic,
-        ambiguous_libs,
-        get_lib_name,
-        for_darwin = False,
-        flavor_msvc = False):
-    """_summary_
+def _is_rust_runtime_archive(artifact):
+    return artifact.basename.startswith(("libtest-", "libstd-", "test-", "std-")) and "lib/rustlib" in artifact.path
 
-    Args:
-        lib (_type_): _description_
-        use_pic (_type_): _description_
-        ambiguous_libs (_type_): _description_
-        get_lib_name (_type_): _description_
-        for_darwin (bool, optional): _description_. Defaults to False.
-        flavor_msvc (bool, optional): _description_. Defaults to False.
+def _native_archive_selection(linker_inputs, use_pic, bundle_static):
+    # rustc rejects repeated bundle declarations. At final link, a whole archive
+    # must not also be loaded normally, but ordinary repetitions retain ordering.
+    selected = {}
+    for linker_input in linker_inputs.to_list():
+        for lib in linker_input.libraries:
+            if (bundle_static or lib.alwayslink) and (lib.static_library or lib.pic_static_library):
+                selected.setdefault(get_preferred_artifact(lib, use_pic), linker_input)
+    return selected
 
-    Returns:
-        _type_: _description_
-    """
-    artifact = get_preferred_artifact(lib, use_pic)
-    if ambiguous_libs and artifact in ambiguous_libs:
-        artifact = ambiguous_libs[artifact]
+def portable_link_flags(lib, artifact, bundle_static, get_lib_name, for_darwin = False, link_libraries_as_link_args = False):
+    """Return native-library options for archive creation, rustc, or rustdoc."""
     if lib.static_library or lib.pic_static_library:
-        # To ensure appropriate linker library argument order, in the presence
-        # of both native libraries that depend on rlibs and rlibs that depend
-        # on native libraries, we use an approach where we "sandwich" the
-        # rust libraries between two similar sections of all of native
-        # libraries:
-        # n1 n2 ... r1 r2 ... n1 n2 ...
-        # A         B         C
-        # This way any dependency from a native library to a rust library
-        # is resolved from A to B, and any dependency from a rust library to
-        # a native one is resolved from B to C.
-        # The question of resolving dependencies from a native library from A
-        # to any rust library is addressed in a different place, where we
-        # create symlinks to the rlibs, pretending they are native libraries,
-        # and adding references to these symlinks in the native section A.
-        # We rely in the behavior of -Clink-arg to put the linker args
-        # at the end of the linker invocation constructed by rustc.
+        # rustc already links these runtime libraries. Keep their original
+        # name-only Rust flags outside Darwin; rustdoc needs neither occurrence.
+        if _is_rust_runtime_archive(artifact):
+            return [] if for_darwin or link_libraries_as_link_args else ["-lstatic=%s" % get_lib_name(artifact)]
+        if bundle_static:
+            # rustc copies every member into staticlib; raw linker flags are not
+            # bundled. The exec-root-relative name distinguishes equal basenames.
+            # Native link modifiers: https://github.com/rust-lang/rust/issues/81490
+            return ["-lstatic:+verbatim=%s" % artifact.path]
 
-        # We skip adding `-Clink-arg=-l` for libstd and libtest from the standard library, as
-        # these two libraries are present both as an `.rlib` and a `.so` format.
-        # On linux, Rustc adds a -Bdynamic to the linker command line before the libraries specified
-        # with `-Clink-arg`, which leads to us linking against the `.so`s but not putting the
-        # corresponding value to the runtime library search paths, which results in a
-        # "cannot open shared object file: No such file or directory" error at execution time.
-        # We can fix this by adding a `-Clink-arg=-Bstatic` on linux, but we don't have that option for
-        # macos. The proper solution for this issue would be to remove `libtest-{hash}.so` and `libstd-{hash}.so`
-        # from the toolchain. However, it is not enough to change the toolchain's `rust_std_{...}` filegroups
-        # here: https://github.com/bazelbuild/rules_rust/blob/a9d5d894ad801002d007b858efd154e503796b9f/rust/private/repository_utils.bzl#L144
-        # because rustc manages to escape the sandbox and still finds them at linking time.
-        # We need to modify the repository rules to erase those files completely.
-        if "lib/rustlib" in artifact.path and (
-            artifact.basename.startswith("libtest-") or artifact.basename.startswith("libstd-") or
-            artifact.basename.startswith("test-") or artifact.basename.startswith("std-")
-        ):
-            return [] if for_darwin else ["-lstatic=%s" % get_lib_name(artifact)]
+        # Rust-to-native and native-to-Rust references need both archive passes.
+        # rustdoc accepts only trailing linker arguments.
+        # Ordered link-arg kind: https://github.com/rust-lang/rust/issues/99427
+        trailing = "-Clink-arg=%s" % artifact.path
+        return [trailing] if link_libraries_as_link_args else ["-llink-arg=%s" % artifact.path, trailing]
+    format = "-Clink-arg=-l%s" if link_libraries_as_link_args else "-ldylib=%s"
+    return [format % get_lib_name(artifact)]
 
-        if flavor_msvc:
-            return [
-                "-lstatic=%s" % get_lib_name(artifact),
-                "-Clink-arg={}".format(artifact.basename),
-            ]
-        else:
-            return [
-                "-lstatic=%s" % get_lib_name(artifact),
-                "-Clink-arg=-l{}".format(get_lib_name(artifact)),
-            ]
-    elif _is_dylib(lib):
-        return [
-            "-ldylib=%s" % get_lib_name(artifact),
-        ]
-
-    return []
-
-def _add_user_link_flags(ret, linker_input):
-    ret.extend(["--codegen=link-arg={}".format(flag) for flag in linker_input.user_link_flags])
-
-def _link_arg_compatible_link_flags(flags, link_libraries_as_link_args):
-    if not link_libraries_as_link_args:
-        return flags
-
-    ret = []
-    for flag in flags:
-        if flag.startswith("-Clink-arg=") or flag.startswith("--codegen=link-arg="):
-            ret.append(flag)
-        elif flag.startswith("-ldylib="):
-            ret.append("-Clink-arg=-l" + flag[len("-ldylib="):])
-    return ret
-
-def _make_link_flags_windows(make_link_flags_args, flavor_msvc, use_direct_driver):
-    linker_input, use_pic, ambiguous_libs, include_link_flags, link_libraries_as_link_args = make_link_flags_args
-    ret = []
-    prefix = "" if use_direct_driver else "-Wl,"
+def _make_native_link_flags(linker_input, options):
+    flags = []
+    seen = {}
     for lib in linker_input.libraries:
-        if lib.alwayslink:
-            if flavor_msvc:
-                ret.append("-Clink-arg=/WHOLEARCHIVE:%s" % get_preferred_artifact(lib, use_pic).path)
-            else:
-                ret.extend([
-                    ("-Clink-arg=%s--whole-archive" % prefix),
-                    ("-Clink-arg=%s" % get_preferred_artifact(lib, use_pic).path),
-                    ("-Clink-arg=%s--no-whole-archive" % prefix),
+        artifact = get_preferred_artifact(lib, options.use_pic)
+        selected_owner = options.selected.get(artifact)
+        if selected_owner != None:
+            if selected_owner != linker_input or artifact in seen or (not options.bundle and not lib.alwayslink):
+                continue
+            seen[artifact] = None
+        if lib.alwayslink and not options.bundle:
+            if options.msvc:
+                flags.append("-Clink-arg=/WHOLEARCHIVE:%s" % artifact.path)
+            elif options.darwin:
+                flags.extend([
+                    "-Clink-arg=%s-force_load" % options.prefix,
+                    "-Clink-arg=%s%s" % (options.prefix, artifact.path),
                 ])
-        elif include_link_flags:
-            get_lib_name = get_lib_name_for_windows if flavor_msvc else get_lib_name_default
-            ret.extend(portable_link_flags(lib, use_pic, ambiguous_libs, get_lib_name, flavor_msvc = flavor_msvc))
+            else:
+                flags.extend([
+                    "-Clink-arg=%s--whole-archive" % options.prefix,
+                    "-Clink-arg=%s" % artifact.path,
+                    "-Clink-arg=%s--no-whole-archive" % options.prefix,
+                ])
+        elif options.include:
+            flags.extend(portable_link_flags(
+                lib,
+                artifact,
+                options.bundle,
+                get_lib_name_for_windows if options.msvc else get_lib_name_default,
+                for_darwin = options.darwin,
+                link_libraries_as_link_args = options.rustdoc,
+            ))
 
-    # Windows toolchains can inherit POSIX defaults like -pthread from C deps,
-    # which fails to link with the MinGW/LLD toolchain. Drop them here.
-    for flag in linker_input.user_link_flags:
-        if flag in ("-pthread", "-lpthread"):
-            continue
-        ret.append("--codegen=link-arg={}".format(flag))
-    return _link_arg_compatible_link_flags(ret, link_libraries_as_link_args)
+    # Windows linkers reject POSIX pthread flags inherited from native libraries.
+    flags.extend([
+        "--codegen=link-arg=%s" % flag
+        for flag in linker_input.user_link_flags
+        if not options.windows or flag not in ("-pthread", "-lpthread")
+    ])
+    return flags
 
-def _make_link_flags_windows_msvc(make_link_flags_args, use_direct_driver):
-    return _make_link_flags_windows(make_link_flags_args, flavor_msvc = True, use_direct_driver = use_direct_driver)
-
-def _make_link_flags_windows_gnu(make_link_flags_args, use_direct_driver):
-    return _make_link_flags_windows(make_link_flags_args, flavor_msvc = False, use_direct_driver = use_direct_driver)
-
-def _make_link_flags_darwin(make_link_flags_args, use_direct_driver):
-    linker_input, use_pic, ambiguous_libs, include_link_flags, link_libraries_as_link_args = make_link_flags_args
-    ret = []
-    prefix = "" if use_direct_driver else "-Wl,"
-    for lib in linker_input.libraries:
-        if lib.alwayslink:
-            ret.extend([
-                ("-Clink-arg=%s-force_load" % (prefix)),
-                ("-Clink-arg=%s%s" % (prefix, get_preferred_artifact(lib, use_pic).path)),
-            ])
-        elif include_link_flags:
-            ret.extend(portable_link_flags(lib, use_pic, ambiguous_libs, get_lib_name_default, for_darwin = True))
-    _add_user_link_flags(ret, linker_input)
-    return _link_arg_compatible_link_flags(ret, link_libraries_as_link_args)
-
-def _make_link_flags_default(make_link_flags_args, use_direct_driver):
-    linker_input, use_pic, ambiguous_libs, include_link_flags, link_libraries_as_link_args = make_link_flags_args
-    ret = []
-    prefix = "" if use_direct_driver else "-Wl,"
-    for lib in linker_input.libraries:
-        if lib.alwayslink:
-            ret.extend([
-                ("-Clink-arg=%s--whole-archive" % prefix),
-                ("-Clink-arg=%s" % get_preferred_artifact(lib, use_pic).path),
-                ("-Clink-arg=%s--no-whole-archive" % prefix),
-            ])
-        elif include_link_flags:
-            ret.extend(portable_link_flags(lib, use_pic, ambiguous_libs, get_lib_name_default))
-    _add_user_link_flags(ret, linker_input)
-    return _link_arg_compatible_link_flags(ret, link_libraries_as_link_args)
-
-def _make_link_flags_default_indirect(make_link_flags_args):
-    return _make_link_flags_default(make_link_flags_args, False)
-
-def _make_link_flags_default_direct(make_link_flags_args):
-    return _make_link_flags_default(make_link_flags_args, True)
-
-def _make_link_flags_darwin_indirect(make_link_flags_args):
-    return _make_link_flags_darwin(make_link_flags_args, False)
-
-def _make_link_flags_darwin_direct(make_link_flags_args):
-    return _make_link_flags_darwin(make_link_flags_args, True)
-
-def _make_link_flags_windows_msvc_indirect(make_link_flags_args):
-    return _make_link_flags_windows_msvc(make_link_flags_args, False)
-
-def _make_link_flags_windows_msvc_direct(make_link_flags_args):
-    return _make_link_flags_windows_msvc(make_link_flags_args, True)
-
-def _make_link_flags_windows_gnu_indirect(make_link_flags_args):
-    return _make_link_flags_windows_gnu(make_link_flags_args, False)
-
-def _make_link_flags_windows_gnu_direct(make_link_flags_args):
-    return _make_link_flags_windows_gnu(make_link_flags_args, True)
-
-def _get_make_link_flag_funcs(target_os, target_abi, use_direct_link_driver):
-    """Select the appropriate functions for producing link arguments and library names.
-
-    Args:
-        target_os (str): The target platform triple system component.
-        target_abi (str): The target platform triple abi component.
-        use_direct_link_driver (bool): Whether or not linking is done directly via
-            a link driver (`rust-lld`, `lld`, `lld-link.exe`, etc) vs indirectly via
-            a compiler (`gcc`, `clang`, `clang-cl.exe`, etc)
-
-    Returns:
-        tuple:
-            - callable: The function for producing link args.
-            - callable: The function for formatting link library names.
-    """
-    get_lib_name = get_lib_name_default
-
-    if target_os == "windows":
-        if target_abi == "msvc":
-            make_link_flags = _make_link_flags_windows_msvc_direct if use_direct_link_driver else _make_link_flags_windows_msvc_indirect
-            get_lib_name = get_lib_name_for_windows
-        else:
-            make_link_flags = _make_link_flags_windows_gnu_direct if use_direct_link_driver else _make_link_flags_windows_gnu_indirect
-    elif target_os.startswith(("mac", "darwin", "ios")):
-        make_link_flags = _make_link_flags_darwin_direct if use_direct_link_driver else _make_link_flags_darwin_indirect
-    else:
-        make_link_flags = _make_link_flags_default_direct if use_direct_link_driver else _make_link_flags_default_indirect
-
-    return (make_link_flags, get_lib_name)
-
-def _libraries_dirnames(linker_input, use_pic):
+def _library_dirs(linker_input, use_pic):
     return [get_preferred_artifact(lib, use_pic).dirname for lib in linker_input.libraries]
 
-# Reuse these callbacks so Bazel can share depset fingerprints between actions.
-def _libraries_dirnames_pic(linker_input):
-    return _libraries_dirnames(linker_input, True)
+# Shared mappers let Bazel reuse depset fingerprints across native link actions.
+def _library_dirs_pic(linker_input):
+    return _library_dirs(linker_input, True)
 
-def _libraries_dirnames_no_pic(linker_input):
-    return _libraries_dirnames(linker_input, False)
-
-def _staticlib_alwayslink_flags(linker_input, use_pic, ambiguous_libs):
-    """Bundles alwayslink archives into a staticlib.
-
-    Link flags hand an alwayslink archive to the linker as whole-archive args,
-    but producing a staticlib runs no linker, so rustc drops them and the
-    archive's objects never reach the output. rustc bundles every object of a
-    `-lstatic` library into a staticlib, which is the same effect. Bazel names an
-    alwayslink archive `.lo`, which `-lstatic=<name>` does not search for, hence
-    `+verbatim`.
-    """
-    ret = []
-    for lib in linker_input.libraries:
-        if not lib.alwayslink or not (lib.static_library or lib.pic_static_library):
-            continue
-        artifact = get_preferred_artifact(lib, use_pic)
-        if ambiguous_libs and artifact in ambiguous_libs:
-            artifact = ambiguous_libs[artifact]
-        ret.append("-lstatic:+verbatim=%s" % artifact.basename)
-    return ret
+def _library_dirs_no_pic(linker_input):
+    return _library_dirs(linker_input, False)
 
 def _add_native_link_flags(
         args,
         dep_info,
         linkstamp_outs,
-        ambiguous_libs,
         crate_type,
         toolchain,
         cc_toolchain,
@@ -3915,7 +3489,6 @@ def _add_native_link_flags(
         args (Args): The Args struct for a ctx.action
         dep_info (DepInfo): Dependency Info provider
         linkstamp_outs (list): Linkstamp outputs of native dependencies
-        ambiguous_libs (dict): Ambiguous libs, see `_disambiguate_libs`
         crate_type: Crate type of the current target
         toolchain (rust_toolchain): The current `rust_toolchain`
         cc_toolchain (CcToolchainInfo): The current `cc_toolchain`
@@ -3923,8 +3496,7 @@ def _add_native_link_flags(
         compilation_mode (bool): The compilation mode for this build.
         use_direct_link_driver (bool): Whether the linker is a direct driver (e.g. `ld`, `wasm-ld`) vs a wrapper (e.g. `clang`, `gcc`).
         include_link_flags (bool, optional): Whether to include flags like `-l` that instruct the linker to search for a library.
-        link_libraries_as_link_args (bool, optional): Emit library search flags through linker args instead of
-            rustc's `-lstatic`/`-ldylib` forms.
+        link_libraries_as_link_args (bool, optional): Emit only trailing linker arguments for rustdoc.
         runtime_libs (depset[File], optional): Runtime libraries from the C++ toolchain
             selected for `crate_type`.
     """
@@ -3939,50 +3511,39 @@ def _add_native_link_flags(
         toolchain = toolchain,
     )
 
-    make_link_flags, get_lib_name = _get_make_link_flag_funcs(
-        target_os = toolchain.target_os,
-        target_abi = toolchain.target_abi,
-        use_direct_link_driver = use_direct_link_driver,
-    )
+    get_lib_name = get_lib_name_for_windows if toolchain.target_os == "windows" and toolchain.target_abi == "msvc" else get_lib_name_default
     static_runtime_link_format = "-Clink-arg=-l%s" if link_libraries_as_link_args else "-lstatic=%s"
 
+    bundle_static = crate_type == "staticlib"
+    if bundle_static and include_link_flags:
+        args.add("-Lnative=.")
     args.add_all(
         dep_info.transitive_noncrates,
-        map_each = _libraries_dirnames_pic if use_pic else _libraries_dirnames_no_pic,
+        map_each = _library_dirs_pic if use_pic else _library_dirs_no_pic,
         uniquify = True,
         format_each = "-Lnative=%s",
     )
-    if ambiguous_libs:
-        # If there are ambiguous libs, the disambiguation symlinks to them are
-        # all created in the same directory. Add it to the library search
-        # path. Pass a `File` (not a `dirname` string) through `add_all` +
-        # `map_each = _get_dirname` so Bazel can rewrite this argv entry
-        # under path mapping; otherwise, raw `.dirname` strings remain at
-        # the un-mapped `bazel-out/<config>/bin/...` location and the
-        # path-mapped Rustc action can't find the symlinks.
-        args.add_all(
-            [ambiguous_libs.values()[0]],
-            map_each = _get_dirname,
-            format_each = "-Lnative=%s",
-        )
 
-    # Construct each input's tuple during expansion instead of retaining all
-    # tuples in Args. The closure captures only the callback and shared options.
-    args.add_all(
-        dep_info.transitive_noncrates,
-        map_each = lambda linker_input: make_link_flags((
-            linker_input,
+    if dep_info.transitive_noncrates:
+        selected = _native_archive_selection(
+            dep_info.transitive_noncrates,
             use_pic,
-            ambiguous_libs,
-            include_link_flags,
-            link_libraries_as_link_args,
-        )),
-        allow_closure = True,
-    )
-    if crate_type == "staticlib" and include_link_flags and not link_libraries_as_link_args:
+            bundle_static,
+        )
+        options = struct(
+            use_pic = use_pic,
+            bundle = bundle_static,
+            include = include_link_flags,
+            rustdoc = link_libraries_as_link_args,
+            windows = toolchain.target_os == "windows",
+            msvc = toolchain.target_os == "windows" and toolchain.target_abi == "msvc",
+            darwin = toolchain.target_os.startswith(("mac", "darwin", "ios")),
+            prefix = "" if use_direct_link_driver else "-Wl,",
+            selected = selected,
+        )
         args.add_all(
             dep_info.transitive_noncrates,
-            map_each = lambda linker_input: _staticlib_alwayslink_flags(linker_input, use_pic, ambiguous_libs),
+            map_each = lambda linker_input: _make_native_link_flags(linker_input, options),
             allow_closure = True,
         )
 
@@ -3992,12 +3553,12 @@ def _add_native_link_flags(
         if runtime_libs == None:
             fail("runtime_libs must be provided when linking {}".format(crate_type))
 
+        args.add_all(
+            runtime_libs,
+            map_each = _get_dirname,
+            format_each = "-Lnative=%s",
+        )
         if crate_type in ["dylib", "cdylib"]:
-            args.add_all(
-                runtime_libs,
-                map_each = _get_dirname,
-                format_each = "-Lnative=%s",
-            )
             if include_link_flags:
                 # rustc places `-ldylib` entries before Rust rlibs. With
                 # `--as-needed`, that can drop runtime libraries such as
@@ -4014,18 +3575,12 @@ def _add_native_link_flags(
                         runtime_libs,
                         format_each = "-Clink-arg=%s",
                     )
-        else:
+        elif include_link_flags:
             args.add_all(
                 runtime_libs,
-                map_each = _get_dirname,
-                format_each = "-Lnative=%s",
+                map_each = get_lib_name,
+                format_each = static_runtime_link_format,
             )
-            if include_link_flags:
-                args.add_all(
-                    runtime_libs,
-                    map_each = get_lib_name,
-                    format_each = static_runtime_link_format,
-                )
 
 def _get_out_dir_path(file):
     """Return the path suitable for `--out-dir=<value>`.

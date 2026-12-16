@@ -1,0 +1,188 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library", "rust_proc_macro", "rust_shared_library", "rust_static_library", "rust_test")
+load(":native_link_test.bzl", "archive_file", "native_link_action_test", "rust_stdlib_linkflags")
+
+cc_library(
+    name = "odd_source",
+    srcs = ["odd.c"],
+)
+
+archive_file(
+    name = "odd_source_archive",
+    dep = ":odd_source",
+)
+
+copy_file(
+    name = "odd_archive_file",
+    src = ":odd_source_archive",
+    out = "oddarchive.a",
+)
+
+cc_import(
+    name = "odd_archive",
+    static_library = ":odd_archive_file",
+)
+
+cc_import(
+    name = "odd_archive_again",
+    static_library = ":odd_archive_file",
+)
+
+cc_import(
+    name = "odd_archive_always",
+    static_library = ":odd_archive_file",
+    alwayslink = True,
+)
+
+cc_library(
+    name = "always_native",
+    srcs = ["always.c"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "named_source",
+    srcs = ["named.c"],
+)
+
+archive_file(
+    name = "named_source_archive",
+    dep = ":named_source",
+)
+
+copy_file(
+    name = "named_archive_file",
+    src = ":named_source_archive",
+    out = "libnamed_archive.a",
+)
+
+cc_import(
+    name = "named_archive",
+    static_library = ":named_archive_file",
+)
+
+archive_file(
+    name = "first_source_archive",
+    dep = "//test/native_link_paths/first:native",
+)
+
+cc_import(
+    name = "first_archive_again",
+    static_library = ":first_source_archive",
+)
+
+rust_library(
+    name = "rust_leaf",
+    srcs = ["rust_leaf.rs"],
+    edition = "2024",
+    visibility = ["//test/native_link_paths/second:__pkg__"],
+)
+
+rust_library(
+    name = "native_only_rust",
+    srcs = ["native_only_rust.rs"],
+    edition = "2024",
+    visibility = ["//test/native_link_paths/second:__pkg__"],
+)
+
+rust_library(
+    name = "native_api",
+    srcs = ["native_api.rs"],
+    edition = "2024",
+    deps = [
+        ":always_native",
+        ":first_archive_again",
+        ":named_archive",
+        ":native_only_rust",
+        ":odd_archive",
+        ":odd_archive_again",
+        ":odd_archive_always",
+        ":rust_leaf",
+        "//test/native_link_paths/first:native",
+        "//test/native_link_paths/second:native",
+    ],
+)
+
+rust_proc_macro(
+    name = "native_macro",
+    srcs = ["native_macro.rs"],
+    edition = "2024",
+    deps = [":native_api"],
+)
+
+rust_binary(
+    name = "rust_binary",
+    srcs = ["main.rs"],
+    edition = "2024",
+    proc_macro_deps = [":native_macro"],
+    rustc_env = {"RUSTC_BOOTSTRAP": "-1"},
+    deps = [":native_api"],
+)
+
+rust_test(
+    name = "rust_links_native_test",
+    srcs = ["native_test.rs"],
+    edition = "2024",
+    proc_macro_deps = [":native_macro"],
+    rustc_env = {"RUSTC_BOOTSTRAP": "1"},
+    rustc_env_files = ["stable.env"],
+    deps = [":native_api"],
+)
+
+rust_doc_test(
+    name = "native_doctest",
+    crate = ":native_api",
+)
+
+rust_static_library(
+    name = "rust_archive",
+    srcs = ["static.rs"],
+    edition = "2024",
+    deps = [":native_api"],
+)
+
+archive_file(
+    name = "rust_archive_file",
+    dep = ":rust_archive",
+)
+
+cc_import(
+    name = "standalone_rust_archive",
+    static_library = ":rust_archive_file",
+)
+
+rust_stdlib_linkflags(name = "rust_stdlib_linkflags")
+
+cc_test(
+    name = "cc_links_standalone_archive_test",
+    srcs = ["static_consumer.cc"],
+    deps = [
+        ":rust_stdlib_linkflags",
+        ":standalone_rust_archive",
+    ],
+)
+
+rust_shared_library(
+    name = "rust_shared",
+    srcs = ["static.rs"],
+    edition = "2024",
+    deps = [":native_api"],
+)
+
+cc_test(
+    name = "cc_links_shared_test",
+    srcs = ["shared_consumer.cc"],
+    deps = [":rust_shared"],
+)
+
+native_link_action_test(
+    name = "final_link_action_test",
+    target_under_test = ":rust_binary",
+)
+
+native_link_action_test(
+    name = "static_archive_action_test",
+    archive = True,
+    target_under_test = ":rust_archive",
+)

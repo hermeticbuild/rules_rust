@@ -1,0 +1,7 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "native",
+    srcs = ["native.c"],
+    visibility = ["//test/native_link_paths:__pkg__"],
+)

@@ -863,16 +863,6 @@ _COMMON_ATTRS = {
         doc = "Internal only, do not use.",
         default = False,
     ),
-    "require_explicit_unstable_features": attr.int(
-        doc = (
-            "Whether to require all unstable features to be explicitly opted in to using " +
-            "`-Zallow-features=...`. Possible values: [-1, 0, 1]. -1 means delegate to the " +
-            "toolchain.require_explicit_unstable_features boolean build setting; 0 means False; " +
-            "1 means True."
-        ),
-        values = [-1, 0, 1],
-        default = -1,
-    ),
     "root_path": attr.string(
         doc = """If the crate root (single member of the `srcs` list) is a directory, this is the path to the crate root `.rs` file under that directory.""",
     ),
