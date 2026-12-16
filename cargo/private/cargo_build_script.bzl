@@ -648,6 +648,7 @@ def _cargo_build_script_impl(ctx):
     env["ARFLAGS"] = ""
     env["CFLAGS"] = ""
     env["CXXFLAGS"] = ""
+    target_cc_tools = {}
     if cc_toolchain:
         # MSVC requires INCLUDE to be set
         cc_c_args, cc_cxx_args, cc_env = get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration)
@@ -704,6 +705,7 @@ def _cargo_build_script_impl(ctx):
 
         for name in ["CC", "CXX", "AR"]:
             if env.get(name):
+                target_cc_tools[name] = env[name]
                 env["TARGET_" + name] = _pwd_tool(env[name])
 
         exec_cc = ctx.attr._exec_cc_toolchain
@@ -772,6 +774,12 @@ def _cargo_build_script_impl(ctx):
             ),
             known_variables,
         ))
+
+    # cc-rs reads `TARGET_CC` before `CC`, so the cc toolchain's `TARGET_*` must not
+    # shadow a `CC`, `CXX` or `AR` set by the Rust toolchain's env or `build_script_env`.
+    for name, tool in target_cc_tools.items():
+        if env.get(name) != tool and env.get("TARGET_" + name) == _pwd_tool(tool):
+            env.pop("TARGET_" + name)
 
     tools = depset(
         direct = [

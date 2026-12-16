@@ -79,6 +79,26 @@ _host_and_target_tools_absent_test = analysistest.make(
     config_settings = {_USE_CC_TOOLCHAIN_FLAG: False},
 )
 
+def _assert_build_script_env_cc_wins_impl(ctx):
+    env = analysistest.begin(ctx)
+    cargo_action = _find_cargo_action(analysistest.target_under_test(env).actions)
+
+    # cc-rs reads `TARGET_CC` before `CC`, so the toolchain's must not hide the user's `CC`.
+    asserts.equals(env, "custom-cc", cargo_action.env.get("CC"))
+    asserts.false(env, "TARGET_CC" in cargo_action.env, "expected TARGET_CC to be unset when build_script_env sets CC")
+    asserts.equals(env, "custom-target-ar", cargo_action.env.get("TARGET_AR"))
+    asserts.true(
+        env,
+        cargo_action.env.get("TARGET_CXX", "") != "",
+        "expected TARGET_CXX from the cc toolchain when build_script_env leaves CXX alone",
+    )
+    return analysistest.end(env)
+
+_build_script_env_cc_wins_test = analysistest.make(
+    impl = _assert_build_script_env_cc_wins_impl,
+    config_settings = {_USE_CC_TOOLCHAIN_FLAG: True},
+)
+
 def use_cc_toolchain_test_suite(name):
     """Instantiates analysis tests covering `cargo_build_script.use_cc_toolchain`.
 
@@ -97,6 +117,18 @@ def use_cc_toolchain_test_suite(name):
         edition = "2018",
         srcs = ["build.rs"],
         use_cc_toolchain = False,
+        tags = ["manual"],
+    )
+
+    cargo_build_script(
+        name = "build_script_custom_cc",
+        edition = "2018",
+        srcs = ["build.rs"],
+        build_script_env = {
+            "AR": "custom-ar",
+            "CC": "custom-cc",
+            "TARGET_AR": "custom-target-ar",
+        },
         tags = ["manual"],
     )
 
@@ -125,9 +157,15 @@ def use_cc_toolchain_test_suite(name):
         target_under_test = ":build_script_disabled",
     )
 
+    _build_script_env_cc_wins_test(
+        name = "build_script_env_cc_wins_test",
+        target_under_test = ":build_script_custom_cc",
+    )
+
     native.test_suite(
         name = name,
         tests = [
+            ":build_script_env_cc_wins_test",
             ":default_attr_follows_disabled_flag_test",
             ":disabled_attr_matches_disabled_flag_test",
             ":disabled_attr_overrides_enabled_flag_test",
