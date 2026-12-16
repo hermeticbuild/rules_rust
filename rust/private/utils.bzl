@@ -583,11 +583,12 @@ def transform_link_deps(link_deps):
         link_deps (list of Targets): Dependencies coming from ctx.attr.link_deps
 
     Returns:
-        list of DepVariantInfos with only CcInfo populated.
+        list of DepVariantInfos with CcInfo and optional DepInfo for runtime
+        requirements. Omit CrateInfo to keep the linkage native.
     """
     return [DepVariantInfo(
         crate_info = None,
-        dep_info = None,
+        dep_info = dep[DepInfo] if DepInfo in dep else None,
         build_info = None,
         cc_info = dep[CcInfo] if CcInfo in dep else None,
         crate_group_info = None,

@@ -7,6 +7,7 @@ load(":link_deps_test.bzl", "link_deps_test")
 rust_library(
     name = "leaf_lib",
     srcs = ["lib.rs"],
+    tags = ["no-rust-path-mapping"],
 )
 
 # Test 1: rust_library supports link_deps

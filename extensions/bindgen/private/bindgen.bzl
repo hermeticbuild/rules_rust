@@ -126,9 +126,9 @@ def rust_bindgen_library(
     # With `merge_cc_lib_objects_into_rlib` the bindgen target links `cc_lib`
     # into the rlib via a `BuildInfo` provider carrying `-lstatic=`/`-Lnative=`
     # flags, and deliberately withholds `cc_lib`'s libraries from its `CcInfo`
-    # so nothing downstream links them twice.  `link_deps` keeps only `CcInfo`,
-    # so routing it there would drop the objects entirely; it has to stay in
-    # `deps`.  Without the flag it provides a plain `CcInfo` and belongs in
+    # so nothing downstream links them twice. `link_deps` drops `BuildInfo`,
+    # so the bindgen target must stay in `deps` to carry the objects.
+    # Without the flag it provides a plain `CcInfo` and belongs in
     # `link_deps`, as does the `cc_library` of static fn thunks.
     if merge_cc_lib_objects_into_rlib:
         deps = deps + [":" + name + "__bindgen"]
