@@ -76,6 +76,7 @@ register_toolchains(
     "//bazel/toolchains/rust/x86_64-pc-windows-msvc:toolchain",
     "//bazel/toolchains/rust/x86_64-unknown-linux-gnu:toolchain",
     "//bazel/toolchains/rust/x86_64-unknown-nixos-gnu:toolchain",
+    "//bazel/toolchains/rust/x86_64-unknown-nixos-gnu:bootstrap_toolchain",
 )
 
 ###############################################################################

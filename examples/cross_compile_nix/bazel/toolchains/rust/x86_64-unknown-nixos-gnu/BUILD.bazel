@@ -22,6 +22,30 @@ rust_toolchain(
     target_triple = "x86_64-unknown-linux-gnu",
 )
 
+# Builds the process wrapper, so it uses the bootstrap process wrapper instead.
+rust_toolchain(
+    name = "rust_toolchain_bootstrap",
+    binary_ext = "",
+    bootstrapping = True,
+    cargo = "@nix_rust//:cargo",
+    clippy_driver = "@nix_rust//:clippy_driver",
+    default_edition = "2021",
+    dylib_ext = ".so",
+    env = {},
+    exec_triple = "x86_64-unknown-nixos-gnu",
+    extra_exec_rustc_flags = [],
+    extra_rustc_flags = [],
+    process_wrapper = "@rules_rust//util/process_wrapper:bootstrap_process_wrapper",
+    rust_doc = "@nix_rust//:rustdoc",
+    rust_std = "@nix_rust//:rust_std-x86_64-unknown-linux-gnu",
+    rustc = "@nix_rust//:rustc",
+    rustc_lib = "@nix_rust//:rustc_lib",
+    staticlib_ext = ".a",
+    stdlib_linkflags = [],
+    tags = ["manual"],
+    target_triple = "x86_64-unknown-linux-gnu",
+)
+
 toolchain(
     name = "toolchain",
     exec_compatible_with = [
@@ -34,4 +58,18 @@ toolchain(
     ],
     toolchain = ":rust_toolchain",
     toolchain_type = "@rules_rust//rust:toolchain_type",
+)
+
+toolchain(
+    name = "bootstrap_toolchain",
+    exec_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:nixos",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:nixos",
+    ],
+    toolchain = ":rust_toolchain_bootstrap",
+    toolchain_type = "@rules_rust//rust:bootstrap_toolchain_type",
 )
