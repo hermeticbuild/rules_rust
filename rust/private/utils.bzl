@@ -15,6 +15,7 @@
 """Utility functions not specific to the rust toolchain."""
 
 load("@bazel_skylib//lib:paths.bzl", "paths")
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_cc//cc:find_cc_toolchain.bzl", find_rules_cc_toolchain = "find_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
@@ -210,20 +211,42 @@ def get_lib_name_for_windows(lib):
 
     return libname
 
-def determine_output_hash(crate_root, label):
-    """Generates a hash of the crate root file's path.
+def generated_crate_hash(crate_root, label, attrs):
+    """Computes a stable identity for opted-in generated crates.
+
+    Args:
+        crate_root (File): The crate's root file after staging.
+        label (Label): The label of the producing target.
+        attrs (struct or None): Compiler attributes from the rule or aspect.
+
+    Returns:
+        str or None: A stable hash with its variant, or None to keep the configured identity.
+    """
+    setting = getattr(attrs, "_generated_crate_variant", None)
+    if not setting or crate_root.is_source:
+        return None
+
+    variant = setting[BuildSettingInfo].value
+    if not variant:
+        return None
+
+    # A staged source can have the same short path as its original. Keep
+    # generated identities disjoint from all existing numeric hashes.
+    return "%s_g%s" % (abs(hash(crate_root.short_path) + hash(repr(label))), variant)
+
+def determine_output_hash(crate_root, label, attrs = None):
+    """Determines the crate identity used for output names and rustc metadata.
 
     Args:
         crate_root (File): The crate's root file (typically `lib.rs`).
         label (Label): The label of the target.
+        attrs (struct, optional): Rust rule attributes carrying the generated crate variant.
 
     Returns:
         str: A string representation of the hash.
     """
 
-    # Take the absolute value of hash() since it could be negative.
-    h = abs(hash(crate_root.path) + hash(repr(label)))
-    return repr(h)
+    return generated_crate_hash(crate_root, label, attrs) or repr(abs(hash(crate_root.path) + hash(repr(label))))
 
 def get_preferred_artifact(library_to_link, use_pic):
     """Get the first available library to link from a LibraryToLink object.
