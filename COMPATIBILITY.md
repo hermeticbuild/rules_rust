@@ -56,10 +56,26 @@ file. Bazel does not rewrite paths inside that file. If a response file
 contains a configured path such as `@bazel-out/<config>/bin/inner.args`,
 pass `@$(execpath :inner)` directly in `rustc_flags` instead.
 
-Libraries keep their configured paths when a flag location cannot be
-matched to a declared file, when `rustc_env` contains a location expression,
-or when the wrapper reads environment or flag files via `--env-file`
-or `--arg-file`.
+In `rustc_env`, use the same location expressions to reference declared
+inputs. For eligible libraries, the compiler wrapper receives values
+containing generated paths through its existing `--env-file` argument,
+even when mapping is off. Custom launchers that inspect their own
+environment must account for these values arriving in the file.
+`CrateInfo.rustc_env` keeps the configured strings.
+
+Both library compilations keep their configured paths and original
+environment in the following cases.
+
+- A flag or environment location cannot be matched to a declared file,
+  or the library already consumes environment or flag files from the
+  user or a build script.
+- With stamping enabled, a generated path shares a variable with a
+  possible stable stamp such as `{BUILD_EMBED_LABEL}` or `{STABLE_VERSION}`.
+  This applies even if the status key is absent. Use separate variables
+  for paths and stable stamps to keep mapping available.
+- A variable containing a generated path has a newline in its name or
+  value, or its value ends in a carriage return or backslash. The
+  wrapper's line-based file format cannot preserve these values.
 
 With pipelining enabled, an input can collide with only one of the library's
 two outputs after path mapping. Bazel may then map only one compilation,
