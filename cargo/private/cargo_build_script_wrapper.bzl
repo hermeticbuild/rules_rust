@@ -257,6 +257,10 @@ def cargo_build_script(
         data = data,
         tools = tools,
         target_compilation_mode = _TARGET_COMPILATION_MODE,
+        encode_directive_paths = select({
+            str(Label("//cargo/private:strip_output_paths")): True,
+            "//conditions:default": False,
+        }),
         crate_features = crate_features,
         version = version,
         allow_build_script_to_detect_nonhermetic_paths = allow_build_script_to_detect_nonhermetic_paths,

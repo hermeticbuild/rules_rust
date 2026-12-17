@@ -751,6 +751,19 @@ def _cargo_build_script_impl(ctx):
     args.add(cdylib_link_flags, format = "--cdylib_link_flags=%s")
     args.add(bin_link_flags, format = "--bin_link_flags=%s")
     args.add(dep_env_out, format = "--dep_env_out=%s")
+
+    # A configured writer can feed a mapped reader and vice versa. Select
+    # the record format for this configuration even if the writer falls back.
+    # Keep configured variants with the same short path in distinct slots.
+    build_script_data = depset(transitive = script_data)
+    directive_path_roots = ()
+    if ctx.attr.encode_directive_paths and build_script_data:
+        directive_path_roots = tuple(sorted(
+            [f for f in build_script_data.to_list() if f.is_directory and not f.is_source],
+            key = lambda f: (f.short_path, f.path),
+        ))
+        args.add_all(directive_path_roots, format_each = "--directive_path_root=%s", expand_directories = False)
+
     if ctx.attr.allow_build_script_to_detect_nonhermetic_paths:
         args.add("--allow_build_script_to_detect_nonhermetic_paths")
     output_groups = {
@@ -843,7 +856,8 @@ def _cargo_build_script_impl(ctx):
             link_search_paths = link_search_paths,
             bin_link_flags = bin_link_flags,
             cdylib_link_flags = cdylib_link_flags,
-            build_script_data = depset(transitive = script_data),
+            build_script_data = build_script_data,
+            directive_path_roots = directive_path_roots,
             compile_data = depset([runfiles_dir] + extra_output),
         ),
         OutputGroupInfo(
@@ -927,6 +941,9 @@ cargo_build_script = rule(
                 this attribute for every target.
             """),
             default = True,
+        ),
+        "encode_directive_paths": attr.bool(
+            doc = "Encode references to generated data directories in Cargo link search paths.",
         ),
         "link_deps": attr.label_list(
             doc = dedent("""\
