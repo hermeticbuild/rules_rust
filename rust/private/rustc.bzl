@@ -1316,6 +1316,7 @@ def construct_arguments(
         tuple: A tuple of the following items
             - (struct): A struct of arguments used to run the `Rustc` action
                 - process_wrapper_flags (Args): Arguments for the process wrapper
+                - cargo_search_roots (dict): Cargo directory Files still requiring an input check
                 - dsymutil_files (depset[File]): Inputs for dsymutil, if added to PATH.
                 - rustc_path (Args): Arguments for invoking rustc via the process wrapper
                 - rustc_flags (Args): Rust flags for the Rust compiler
@@ -1412,9 +1413,20 @@ def construct_arguments(
     # their ${out_dir} against the producing script before merging the flags.
     # Custom BuildInfo producers must use the same token even without mapping.
     # A key containing the producer's path may not exist in the reader's layout.
+    cargo_search_roots = {}
     if build_flags_files:
         owners = {f: [] for f in build_flags_files.to_list()}
-        for info in dep_info.transitive_build_infos.to_list():
+        infos = dep_info.transitive_build_infos.to_list()
+        for info in infos:
+            # A position in a search file refers to that producer's tuple.
+            # Share a single action-local ID for each distinct directory File.
+            roots = getattr(info, "directive_path_roots", ())
+            search = getattr(info, "link_search_paths", None)
+            if roots and search in owners:
+                ids = [cargo_search_roots.setdefault(f, str(len(cargo_search_roots))) for f in roots]
+                process_wrapper_flags.add("--cargo-file-roots", search)
+                process_wrapper_flags.add(",".join(ids))
+
             if not info.out_dir:
                 continue
             fields = ["link_search_paths", "cdylib_link_flags"]
@@ -1424,6 +1436,12 @@ def construct_arguments(
                 flag_file = getattr(info, field, None)
                 if flag_file in owners:
                     owners[flag_file].append(info.out_dir)
+
+        if cargo_search_roots:
+            # _process_build_scripts includes these directories unconditionally.
+            for info in infos:
+                if info.out_dir in cargo_search_roots:
+                    _add_cargo_root(process_wrapper_flags, info.out_dir, cargo_search_roots.pop(info.out_dir))
 
         for flag_file, directories in owners.items():
             # --out-dir covers direct-only files. Pass all owners of a shared
@@ -1937,6 +1955,7 @@ def construct_arguments(
 
     args = struct(
         process_wrapper_flags = process_wrapper_flags,
+        cargo_search_roots = cargo_search_roots,
         dsymutil_files = dsymutil_files,
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
@@ -1947,6 +1966,45 @@ def construct_arguments(
     )
 
     return args, env
+
+def _add_cargo_root(flags, root, index):
+    flags.add_all(
+        [root],
+        before_each = "--cargo-root",
+        format_each = "input:" + index + ":%s",
+        expand_directories = False,
+    )
+
+def bind_cargo_search_paths(args, inputs, compile_data = []):
+    """Bind search directories only when this action already stages the exact File.
+
+    Args:
+        args (struct): Result of construct_arguments for this action.
+        inputs (depset): Final action inputs.
+        compile_data (list): Direct inputs after source staging, when available.
+    """
+    pending = args.cargo_search_roots
+    if not pending:
+        return
+    for f in compile_data:
+        if f in pending:
+            _add_cargo_root(args.process_wrapper_flags, f, pending.pop(f))
+    if not pending:
+        return
+
+    # Other edges can provide a directory too. Check them once at execution
+    # without flattening the inputs or adding trees just to pass their names.
+    # Comparing paths could pick a different configuration's library.
+    def present(f):
+        return "input:" + pending[f] + ":" + f.path if f in pending else None
+
+    args.process_wrapper_flags.add_all(
+        inputs,
+        before_each = "--cargo-root",
+        map_each = present,
+        allow_closure = True,
+        expand_directories = False,
+    )
 
 def _flag_is_allow_features(argv, index):
     """Returns True if the flag at argv[index] is a -Zallow-features flag.
@@ -2173,6 +2231,14 @@ def rustc_compile(
     deps = crate_info_dict.pop("deps")
     proc_macro_deps = crate_info_dict.pop("proc_macro_deps")
     srcs = crate_info_dict.pop("srcs")
+
+    # Keep the transformed list for the search path check. Custom callers
+    # supplying a depset already use the deferred input check below.
+    direct_compile_data = crate_info_dict.get("compile_data")
+    if type(direct_compile_data) == "list":
+        crate_info_dict["compile_data"] = depset(direct_compile_data)
+    else:
+        direct_compile_data = []
 
     crate_info = rust_common.create_crate_info(
         deps = depset(deps),
@@ -2598,9 +2664,11 @@ def rustc_compile(
                 env.pop(key)
             env_args = ["--env-file", values]
 
+        action_inputs = depset(transitive = [compile_inputs, args.dsymutil_files])
+        bind_cargo_search_paths(args, action_inputs, direct_compile_data)
         ctx.actions.run(
             executable = process_wrapper,
-            inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
+            inputs = action_inputs,
             outputs = action_outputs,
             env = env,
             arguments = env_args + args.all,
@@ -2611,6 +2679,7 @@ def rustc_compile(
             execution_requirements = execution_requirements,
         )
         if args_metadata:
+            bind_cargo_search_paths(args_metadata, compile_inputs_metadata, direct_compile_data)
             ctx.actions.run(
                 executable = process_wrapper,
                 inputs = compile_inputs_metadata,
