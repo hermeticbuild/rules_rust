@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod cargo_roots;
 mod flags;
 mod options;
 mod output;
