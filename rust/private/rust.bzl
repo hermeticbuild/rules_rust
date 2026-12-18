@@ -88,8 +88,9 @@ _CRT_STATIC_ATTRS = {
         doc = dedent("""\
             C++ toolchain features that this target and its dependencies are built with when the
             extra rustc flags (`@rules_rust//rust/settings:extra_rustc_flag(s)`, or the exec ones in
-            the exec configuration) and then `rustc_flags` end with `-Ctarget-feature=+crt-static`.
-            Flags set on the `rust_toolchain` and per-crate flags are not read.
+            the exec configuration) or `rustc_flags` set `-Ctarget-feature=+crt-static`. As with
+            rustc, a `+crt-static` anywhere in them wins over `-crt-static`. Flags set on the
+            `rust_toolchain` and per-crate flags are not read.
 
             Unset, it is `["-dynamic_link_msvcrt", "static_link_msvcrt"]` for a Windows target
             platform and `[]` otherwise, so the C++ objects and the MSVC link use the static CRT
@@ -129,21 +130,16 @@ def _crt_static_features(settings, attr):
     if not extra:
         return features
     names = _EXTRA_EXEC_RUSTC_FLAG_SETTINGS if settings[_IS_EXEC_SETTING] else _EXTRA_RUSTC_FLAG_SETTINGS
-
-    # In the order rustc sees them, so the last `crt-static` wins.
     flags = [flag for name in names for flag in settings[name]] + attr.rustc_flags
-    crt_static = False
+
+    # rustc joins every `-C target-feature` value into one list and links the
+    # static CRT when `+crt-static` is anywhere in it, even before a
+    # `-crt-static` (`Session::crt_static`). It also accepts `target_feature`.
     for flag in flags:
-        if "target-feature=" not in flag:
-            continue
-        for feature in flag.split("target-feature=", 1)[1].split(","):
-            if feature == "+crt-static":
-                crt_static = True
-            elif feature == "-crt-static":
-                crt_static = False
-    if not crt_static:
-        return features
-    return features + [feature for feature in extra if feature not in features]
+        _, found, value = flag.replace("target_feature=", "target-feature=").partition("target-feature=")
+        if found and "+crt-static" in value.split(","):
+            return features + [feature for feature in extra if feature not in features]
+    return features
 
 def _toolchain_make_variables(ctx):
     make_variables = {}

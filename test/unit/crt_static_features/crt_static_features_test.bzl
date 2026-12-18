@@ -83,8 +83,13 @@ _windows_explicit_static_test = _crt_test("libcmt.lib", "windows", _CRT_STATIC)
 _windows_opt_out_test = _crt_test("msvcrt.lib", "windows", _CRT_STATIC)
 _windows_dynamic_test = _crt_test("msvcrt.lib", "windows", [])
 _windows_rustc_flags_static_test = _crt_test(_DEFAULT_STATIC_CRT, "windows", [])
-_windows_rustc_flags_disabled_test = _crt_test("msvcrt.lib", "windows", _CRT_STATIC)
-_windows_disabled_test = _crt_test("msvcrt.lib", "windows", _CRT_STATIC + ["-Ctarget-feature=-crt-static"])
+
+# rustc links the static CRT when any `+crt-static` is set, even before a `-crt-static`.
+_windows_rustc_flags_negated_test = _crt_test(_DEFAULT_STATIC_CRT, "windows", _CRT_STATIC)
+_windows_negated_test = _crt_test(_DEFAULT_STATIC_CRT, "windows", _CRT_STATIC + ["-Ctarget-feature=-crt-static"])
+_windows_negative_test = _crt_test("msvcrt.lib", "windows", ["-Ctarget-feature=-crt-static"])
+_windows_split_list_test = _crt_test(_DEFAULT_STATIC_CRT, "windows", ["-C", "target-feature=+avx,+crt-static"])
+_windows_underscore_test = _crt_test(_DEFAULT_STATIC_CRT, "windows", ["-Ctarget_feature=+crt-static"])
 _linux_static_test = _crt_test("msvcrt.lib", "linux", _CRT_STATIC)
 
 def _define_toolchains(platform, os, triple, binary_ext, dylib_ext, staticlib_ext):
@@ -161,7 +166,7 @@ def crt_static_features_test_suite(name):
         tags = ["manual"],
     )
     rust_binary(
-        name = "bin_rustc_flags_disabled",
+        name = "bin_rustc_flags_negated",
         srcs = ["lib.rs"],
         edition = "2021",
         rustc_flags = ["-Ctarget-feature=-crt-static"],
@@ -187,7 +192,7 @@ def crt_static_features_test_suite(name):
         for suffix, test in [
             ("windows_static", _windows_static_test),
             ("windows_dynamic", _windows_dynamic_test),
-            ("windows_disabled", _windows_disabled_test),
+            ("windows_negated", _windows_negated_test),
             ("linux_static", _linux_static_test),
         ]:
             test_name = "{}_{}_test".format(target, suffix)
@@ -195,8 +200,16 @@ def crt_static_features_test_suite(name):
             tests.append(":" + test_name)
 
     _windows_rustc_flags_static_test(name = "bin_rustc_flags_windows_static_test", target_under_test = ":bin_rustc_flags")
-    _windows_rustc_flags_disabled_test(name = "bin_rustc_flags_windows_disabled_test", target_under_test = ":bin_rustc_flags_disabled")
-    tests += [":bin_rustc_flags_windows_static_test", ":bin_rustc_flags_windows_disabled_test"]
+    _windows_rustc_flags_negated_test(name = "bin_rustc_flags_windows_negated_test", target_under_test = ":bin_rustc_flags_negated")
+    tests += [":bin_rustc_flags_windows_static_test", ":bin_rustc_flags_windows_negated_test"]
+
+    for suffix, test in [
+        ("windows_negative", _windows_negative_test),
+        ("windows_split_list", _windows_split_list_test),
+        ("windows_underscore", _windows_underscore_test),
+    ]:
+        test(name = "bin_{}_test".format(suffix), target_under_test = ":bin")
+        tests.append(":bin_{}_test".format(suffix))
 
     _windows_explicit_static_test(name = "bin_explicit_windows_static_test", target_under_test = ":bin_explicit")
     _windows_opt_out_test(name = "bin_opt_out_windows_static_test", target_under_test = ":bin_opt_out")
