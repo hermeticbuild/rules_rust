@@ -579,7 +579,10 @@ def _native_dep_test():
 def _linkopts_propagate_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
+    action = [a for a in tut.actions if a.mnemonic == "Rustc"][0]
+    assert_argv_contains_prefix(env, action, "--out-dir=bazel-out/cfg/bin/")
+    if any([a.mnemonic == "CppLinkstampCompile" for a in tut.actions]):
+        assert_argv_contains_prefix(env, action, "-Clink-args=bazel-out/cfg/bin/")
 
     # Ensure linkopts from direct (-Llinkoptdep1) and transitive
     # (-Llinkoptdep2) dependencies are propagated.
@@ -595,7 +598,10 @@ def _linkopts_propagate_test_impl(ctx):
     )
     return analysistest.end(env)
 
-linkopts_propagate_test = analysistest.make(_linkopts_propagate_test_impl)
+linkopts_propagate_test = analysistest.make(
+    _linkopts_propagate_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 
 def _linkopts_test():
     rust_binary(
@@ -609,6 +615,7 @@ def _linkopts_test():
         name = "linkopts_native_dep_a",
         srcs = ["native_dep.cc"],
         linkopts = ["-Llinkoptdep1"],
+        linkstamp = "bar.cc",
         deps = [":linkopts_native_dep_b"],
     )
 
@@ -628,6 +635,11 @@ def _check_additional_deps_test_impl(ctx, expect_additional_deps):
     action = tut.actions[0]
     additional_inputs = [inp.basename for inp in action.inputs.to_list()]
     asserts.equals(env, "dynamic.lds" in additional_inputs, expect_additional_deps)
+    if expect_additional_deps:
+        # A raw linkopt names a configured directory. Rustc must keep that layout.
+        output = tut[DefaultInfo].files.to_list()[0]
+        assert_argv_contains(env, action, "--codegen=link-arg=-L" + output.root.path)
+        assert_argv_contains(env, action, "--out-dir=" + output.dirname)
     return analysistest.end(env)
 
 def _has_additional_deps_test_impl(ctx):
@@ -636,7 +648,10 @@ def _has_additional_deps_test_impl(ctx):
 def _has_no_additional_deps_test_impl(ctx):
     return _check_additional_deps_test_impl(ctx, expect_additional_deps = False)
 
-has_additional_deps_test = analysistest.make(_has_additional_deps_test_impl)
+has_additional_deps_test = analysistest.make(
+    _has_additional_deps_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 has_no_additional_deps_test = analysistest.make(_has_no_additional_deps_test_impl)
 
 def _additional_deps_test():
@@ -664,7 +679,7 @@ def _additional_deps_test():
     cc_library(
         name = "additional_deps_cc",
         srcs = ["native_dep.cc"],
-        linkopts = ["-L$(execpath :dynamic.lds)"],
+        linkopts = ["-L$(BINDIR)"],
         deps = [":dynamic.lds"],
     )
 
