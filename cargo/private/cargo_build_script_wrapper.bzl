@@ -140,7 +140,9 @@ def cargo_build_script(
         allow_build_script_to_detect_nonhermetic_paths (bool, optional): Allow the build script to emit absolute host-system paths in rustc-link-search, rustc-env, or metadata directives.
         build_script_env (dict, optional): Environment variables for build scripts.
         build_script_env_files (list of label, optional): Files containing additional environment variables to set
-            when running the build script.
+            when running the build script. With path mapping, keep values portable across actions.
+            Bazel maps the file itself but leaves paths inside it unchanged. Expanding `${pwd}`
+            does not update a configuration name embedded in a path.
         emit_warnings (bool, optional): Whether to forward `cargo::warning=` lines from the build script
             to stderr. Honored only when
             `@rules_rust//cargo/settings:emit_build_script_warnings` is `auto` (the
@@ -156,6 +158,9 @@ def cargo_build_script(
         use_default_shell_env (bool, optional): Whether or not to include the default shell environment for the build script action. If unset the global
             setting `@rules_rust//cargo/settings:use_default_shell_env` will be used to determine this value.
         data (list, optional): Files needed by the build script.
+            For scripts eligible for path mapping, each expanded manifest path must
+            have a single source. Duplicate `MANIFEST` and `_repo_mapping` entries
+            are merged and must give the same result in either order.
         compile_data (list, optional): Files needed for the compilation of the build script.
         tools (list, optional): Tools (executables) needed by the build script.
         links (str, optional): Name of the native library this crate links against.

@@ -3,6 +3,15 @@
 use std::collections::HashMap;
 use std::path::{Component, Path};
 
+/// Keep a joined -L in its original linker argument. Unlike rustc's -L,
+/// the linker takes a directory directly, without a search kind.
+pub fn link_arg_path(value: &str) -> (&str, &str) {
+    match value.strip_prefix("-L") {
+        Some(path) => ("-Clink-arg=-L", path),
+        None => ("-Clink-arg=", value),
+    }
+}
+
 /// Split a rustc search argument without treating '=' in a path as a kind.
 pub fn search_path(arg: &str) -> Option<(&str, &str)> {
     let value = arg.strip_prefix("-L")?;

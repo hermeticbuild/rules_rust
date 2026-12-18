@@ -55,10 +55,16 @@ def _transitive_out_dir_test_impl(ctx):
     inputs = action.inputs.to_list()
     input_basenames = [f.basename for f in inputs]
     assert_list_contains(env, input_basenames, "dep_build_script.out_dir")
+    for suffix in [".out_dir", ".crf"]:
+        assert_list_contains(env, input_basenames, "proc_macro_build_script" + suffix)
+        assert_list_contains(env, input_basenames, "proc_macro_build_script.exec" + suffix)
 
     return analysistest.end(env)
 
-transitive_out_dir_test = analysistest.make(_transitive_out_dir_test_impl)
+transitive_out_dir_test = analysistest.make(
+    _transitive_out_dir_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 
 def _transitive_link_search_paths_test():
     cargo_build_script(
@@ -92,7 +98,8 @@ def _transitive_link_search_paths_test():
         name = "bin",
         srcs = ["bin.rs"],
         edition = "2018",
-        deps = [":dep"],
+        # The same script's directories reach rustc directly and via the proc macro.
+        deps = [":dep", ":proc_macro_build_script"],
     )
 
     transitive_link_search_paths_test(

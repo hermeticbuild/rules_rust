@@ -1451,6 +1451,8 @@ def construct_arguments(
     # own tuple, even if it supplies no flags. User env files have no table.
     cargo_roots = {}
     cargo_env_roots = ()
+    if bin_link_flags and getattr(build_info, "directive_path_roots", ()):
+        _add_cargo_file_roots(process_wrapper_flags, cargo_roots, bin_link_flags, build_info.directive_path_roots)
     if build_info and build_info.rustc_env:
         cargo_env_roots = getattr(build_info, "directive_path_roots", ())
         if cargo_env_roots:
@@ -1465,18 +1467,16 @@ def construct_arguments(
         infos = dep_info.transitive_build_infos.to_list()
         for info in infos:
             roots = getattr(info, "directive_path_roots", ())
-            search = getattr(info, "link_search_paths", None)
-            if roots and search in owners:
-                _add_cargo_file_roots(process_wrapper_flags, cargo_roots, search, roots)
-
-            if not info.out_dir:
-                continue
             fields = ["link_search_paths", "cdylib_link_flags"]
-            if info.out_dir == out_dir:
+            if info.out_dir and info.out_dir == out_dir:
                 fields.extend(["flags", "linker_flags"])
             for field in fields:
                 flag_file = getattr(info, field, None)
-                if flag_file in owners:
+                if flag_file not in owners:
+                    continue
+                if roots and field != "linker_flags":
+                    _add_cargo_file_roots(process_wrapper_flags, cargo_roots, flag_file, roots)
+                if info.out_dir:
                     owners[flag_file].append(info.out_dir)
 
         if cargo_roots:

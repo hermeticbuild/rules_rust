@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:defs.bzl", "rust_binary", "rust_library")
 load(
@@ -86,16 +87,11 @@ def cross_crate_out_dir_files_test_suite(name):
         tags = ["manual"],
     )
 
-    # Under --experimental_output_paths=strip, map just this reader so it
-    # must resolve the archive independently of the build script's paths.
     rust_library(
         name = "data_link",
         srcs = ["lib.rs"],
         deps = [":data_link_build_script"],
-        tags = [
-            "manual",
-            "supports-path-mapping",
-        ],
+        tags = ["manual"],
     )
 
     build_test(
@@ -103,10 +99,68 @@ def cross_crate_out_dir_files_test_suite(name):
         targets = [":data_link"],
     )
 
+    # rustc-flags sends the same directory through the ordinary flag file.
+    # It must resolve the archive without exporting a search to dependents.
+    cargo_build_script(
+        name = "data_flags_build_script",
+        srcs = ["data_flags_build.rs"],
+        data = [":lib_build_script"],
+        build_script_env = {"NATIVE_DIR": "$(execpath :lib_build_script)"},
+        tags = ["manual"],
+    )
+
+    rust_library(
+        name = "data_flags",
+        srcs = ["lib.rs"],
+        deps = [":data_flags_build_script"],
+        tags = ["manual"],
+    )
+
+    build_test(
+        name = "data_flags_test",
+        targets = [":data_flags"],
+    )
+
+    # Only the archive is a declared input. Its parent directory reaches
+    # the downstream compiler through the transitive Cargo search path.
+    write_file(
+        name = "native_archive",
+        out = "native/libfile.a",
+        content = ["!<arch>", ""],  # Empty ar archive.
+        newline = "unix",
+    )
+
+    cargo_build_script(
+        name = "file_link_build_script",
+        srcs = ["file_link_build.rs"],
+        data = [":native_archive"],
+        build_script_env = {"ARCHIVE": "$(execpath :native_archive)"},
+    )
+
+    rust_library(
+        name = "file_link_dep",
+        srcs = ["lib.rs"],
+        deps = [":file_link_build_script"],
+    )
+
+    rust_library(
+        name = "file_link",
+        srcs = ["file_link.rs"],
+        compile_data = [":native_archive"],
+        deps = [":file_link_dep"],
+    )
+
+    build_test(
+        name = "file_link_test",
+        targets = [":file_link"],
+    )
+
     native.test_suite(
         name = name,
         tests = [
+            ":data_flags_test",
             ":data_link_test",
+            ":file_link_test",
             ":transitive_link_test",
             ":transitive_out_dir_subst_test",
         ],

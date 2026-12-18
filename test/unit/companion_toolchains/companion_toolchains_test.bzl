@@ -14,6 +14,7 @@ load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:clippy_toolchain.bzl", "clippy_toolchain")
 load("//rust:defs.bzl", "rust_clippy_aspect", "rust_common", "rust_doc", "rust_library")
 load("//rust:rustdoc_toolchain.bzl", "rustdoc_toolchain")
+load("//test/unit:common.bzl", "get_bin_dir_from_action")
 load(":sysroot_test.bzl", "symlinked_distribution_toolchains")
 
 _RUSTDOC = ["rustdoc", "rustdoc.exe"]
@@ -113,6 +114,12 @@ rustdoc_uses_rustdoc_toolchain_test = analysistest.make(
     _rustdoc_uses_rustdoc_toolchain_test_impl,
 )
 
+def _runner_path(action, path):
+    # The input File keeps its configuration even when argv is mapped.
+    if get_bin_dir_from_action(action) == "bazel-out/cfg/bin" and path.startswith("bazel-out/"):
+        return "bazel-out/cfg/bin/" + path.partition("/bin/")[2]
+    return path
+
 def _build_script_uses_rust_sysroot_test_impl(ctx):
     """A build script runs against the `rust_toolchain` sysroot alone and gets no `RUSTDOC`."""
     env = analysistest.begin(ctx)
@@ -123,19 +130,29 @@ def _build_script_uses_rust_sysroot_test_impl(ctx):
     if sysroot == None:
         return analysistest.end(env)
 
-    asserts.true(env, "RUSTC" in action.env, "build script should get RUSTC")
-    if "RUSTC" in action.env:
-        asserts.true(
-            env,
-            action.env["RUSTC"].startswith(sysroot + "/bin/"),
-            "RUSTC should name the `rustc` of the build script's sysroot {}, got {}".format(sysroot, action.env["RUSTC"]),
-        )
-    asserts.false(env, "RUSTDOC" in action.env, "build script should not get RUSTDOC, got {}".format(action.env.get("RUSTDOC")))
+    sysroot = _runner_path(action, sysroot)
+    for key in ["RUSTC", "RUSTDOC", "CARGO_MANIFEST_DIR", "CARGO_ENCODED_RUSTFLAGS"]:
+        asserts.false(env, key in action.env, "{} should not be frozen in the action environment".format(key))
+    asserts.true(env, any([arg.startswith("--env=RUSTC=" + sysroot + "/bin/") for arg in action.argv]))
+    asserts.false(env, any([arg.startswith("--env=RUSTDOC=") for arg in action.argv]))
+    asserts.true(env, any([arg.startswith("--env=CARGO_MANIFEST_DIR=") for arg in action.argv]))
+    asserts.true(env, any([arg.startswith("--env=CARGO_ENCODED_RUSTFLAGS=--sysroot=${pwd}/" + sysroot + "\\x1f") for arg in action.argv]))
     return analysistest.end(env)
 
 build_script_uses_rust_sysroot_test = analysistest.make(
     _build_script_uses_rust_sysroot_test_impl,
 )
+
+def _build_script_sysroot_expansion_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    action = _find_action(analysistest.target_under_test(env).actions, "CargoBuildScriptRun")
+
+    # The implicit Make variable must agree with the runner's deferred sysroot.
+    prefix = "--env=CARGO_ENCODED_RUSTFLAGS=--sysroot=" + action.env["SYSROOT"] + "\\x1f"
+    asserts.true(env, any([arg.startswith(prefix) for arg in action.argv]), "Expected " + prefix)
+    return analysistest.end(env)
+
+build_script_sysroot_expansion_test = analysistest.make(_build_script_sysroot_expansion_test_impl)
 
 def _flags_from_own_toolchain_test_impl(ctx):
     """A hand-written companion registered with `--extra_toolchains` supplies its flags to the action."""
@@ -372,9 +389,8 @@ def _build_script_embedded_rustdoc_test_impl(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
     action = _find_action(target.actions, "CargoBuildScriptRun")
-    rustdoc = action.env.get("RUSTDOC")
-    inputs = ["${pwd}/" + f.path for f in action.inputs.to_list() if f.basename in _RUSTDOC]
-    asserts.true(env, rustdoc in inputs, "RUSTDOC should name a declared rustdoc input, got {}".format(rustdoc))
+    inputs = ["--env=RUSTDOC=${pwd}/" + _runner_path(action, f.path) for f in action.inputs.to_list() if f.basename in _RUSTDOC]
+    asserts.true(env, any([arg in inputs for arg in action.argv]), "RUSTDOC should name a declared rustdoc input")
     _assert_no_inputs_named(env, action, _CLIPPY)
     return analysistest.end(env)
 
@@ -513,6 +529,18 @@ def companion_toolchains_test_suite(name):
         target_under_test = ":build_script",
     )
 
+    cargo_build_script(
+        name = "sysroot_build_script",
+        srcs = ["build.rs"],
+        build_script_env = {"SYSROOT": "$${pwd}/$(RUST_SYSROOT)"},
+        edition = "2021",
+        use_cc_toolchain = False,
+    )
+    build_script_sysroot_expansion_test(
+        name = "build_script_sysroot_expansion_test",
+        target_under_test = "sysroot_build_script",
+    )
+
     build_script_embedded_rustdoc_test(
         name = "build_script_embedded_rustdoc_test",
         target_under_test = ":build_script",
@@ -601,6 +629,7 @@ def companion_toolchains_test_suite(name):
             ":clippy_uses_clippy_toolchain_test",
             ":rustdoc_uses_rustdoc_toolchain_test",
             ":build_script_uses_rust_sysroot_test",
+            ":build_script_sysroot_expansion_test",
             ":build_script_embedded_rustdoc_test",
             ":rustdoc_flags_from_own_toolchain_test",
             ":clippy_flags_from_own_toolchain_test",
