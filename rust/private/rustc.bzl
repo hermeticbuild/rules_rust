@@ -2762,15 +2762,15 @@ def rustc_compile(
             expand_directories = False,
         )
 
-        # Only rustc-owned native links with ordinary static dependencies.
-        if allow_path_mapping and is_linking_action:
+        # With cc_common.link, rustc emits an object File. The separate
+        # CppLink action consumes the native link inputs in its own layout.
+        if allow_path_mapping and is_linking_action and not use_cc_common_link:
             # Apple linkers default LC_ID_DYLIB to the output path. A linked
             # consumer would look for bazel-out/cfg/... outside the sandbox.
             apple_cdylib = crate_info.type == "cdylib" and (
                 rust_toolchain.target_os == "darwin" or rust_toolchain.target_os in _APPLE_DEPLOYMENT_TARGET_ENV
             )
             allow_path_mapping = (
-                not use_cc_common_link and
                 not apple_cdylib and
                 rust_toolchain.target_arch not in ("wasm32", "wasm64") and
                 _link_inputs_support_mapping(ctx, linker_inputs)
