@@ -3413,8 +3413,19 @@ def _link_inputs_support_mapping(ctx, linker_inputs):
         for flag in linker_input.user_link_flags:
             if output_root in flag.replace("\\", "/"):
                 return False
-        if any([_is_dylib(lib) for lib in linker_input.libraries]):
-            return False
+
+        # _compute_rpaths uses relative paths. Replacing the shared output
+        # root preserves them, but crossing into another configuration can
+        # embed its directory name in the loader's search path.
+        for lib in linker_input.libraries:
+            if _is_dylib(lib):
+                # alwayslink passes the full path to the linker. Without a
+                # SONAME, ELF linkers can record that path in DT_NEEDED.
+                if lib.alwayslink:
+                    return False
+                runtime = lib.dynamic_library or lib.interface_library
+                if runtime and not runtime.is_source and runtime.root != ctx.bin_dir:
+                    return False
     return True
 
 def _is_dylib(dep):
