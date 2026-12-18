@@ -440,11 +440,12 @@ def _manifest_dir_rlocationpath(rlocationpath, manifest_rlocation_prefix):
 
     return None
 
-def _declare_build_script_directory(ctx, suffix):
+def _build_script_output_prefix(ctx):
     # A crate and one of its proc macros can depend on the same build script.
-    # Distinguish their trees when Bazel strips the configuration directory.
+    # Distinguish their trees and cdylib argument files after stripping so
+    # the wrapper binds each file to the right OUT_DIR.
     role = ".exec" if ctx.attr.encode_directive_paths and ctx.configuration.is_tool_configuration() else ""
-    return ctx.actions.declare_directory(ctx.label.name + role + suffix)
+    return ctx.label.name + role
 
 def _create_runfiles_dir(
         ctx,
@@ -477,7 +478,7 @@ def _create_runfiles_dir(
             - Runfile inputs needed by the action.
             - The args required to create the directory.
     """
-    runfiles_dir = _declare_build_script_directory(ctx, ".crf")
+    runfiles_dir = ctx.actions.declare_directory(_build_script_output_prefix(ctx) + ".crf")
 
     fake_exe = ctx.executable.data_runfiles
 
@@ -582,13 +583,14 @@ def _cargo_build_script_impl(ctx):
     script = ctx.executable.script
     script_target = ctx.attr.script[0] if type(ctx.attr.script) == "list" else ctx.attr.script
     toolchain = find_toolchain(ctx)
-    out_dir = _declare_build_script_directory(ctx, ".out_dir")
+    prefix = _build_script_output_prefix(ctx)
+    out_dir = ctx.actions.declare_directory(prefix + ".out_dir")
     env_out = ctx.actions.declare_file(ctx.label.name + ".env")
     dep_env_out = ctx.actions.declare_file(ctx.label.name + ".depenv")
     flags_out = ctx.actions.declare_file(ctx.label.name + ".flags")
     link_flags = ctx.actions.declare_file(ctx.label.name + ".linkflags")
     link_search_paths = ctx.actions.declare_file(ctx.label.name + ".linksearchpaths")  # rustc-link-search, propagated from transitive dependencies
-    cdylib_link_flags = ctx.actions.declare_file(ctx.label.name + ".cdyliblinkflags")  # rustc-cdylib-link-arg, applied to cdylib crates (incl. transitively)
+    cdylib_link_flags = ctx.actions.declare_file(prefix + ".cdyliblinkflags")  # rustc-cdylib-link-arg, applied to cdylib crates (incl. transitively)
     bin_link_flags = ctx.actions.declare_file(ctx.label.name + ".binlinkflags")  # rustc-link-arg-bins, applied to binary crates
     compilation_mode_opt_level = get_compilation_mode_opts(ctx, toolchain).opt_level
 
@@ -1034,12 +1036,10 @@ def _cargo_build_script_impl(ctx):
         native_safe and
         not has_generated_rustc_flags(query_flags, toolchain)
     )
-
     if supports_path_mapping:
         # Mapping can reorder the sources of a manifest entry. Only the
         # runner sees every destination after tree artifacts are expanded.
         args.add("--require_unique_manifest_paths")
-
     ctx.actions.run(
         executable = ctx.executable._cargo_build_script_runner,
         arguments = [args, runfiles_args],
