@@ -115,6 +115,23 @@ _subject = rule(
 def _expected_path(file, strip):
     return "bazel-out/cfg/" + file.path.split("/", 2)[2] if strip else file.path
 
+def _wasm_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    action = [a for a in target.actions if a.mnemonic == "Rustc"][0]
+    output = target[DefaultInfo].files.to_list()[0]
+    assert_argv_contains(env, action, "--emit=link=" + _expected_path(output, True))
+    return analysistest.end(env)
+
+_wasm_link_test = analysistest.make(
+    _wasm_link_test_impl,
+    config_settings = {
+        "//command_line_option:experimental_output_paths": "strip",
+        "//command_line_option:extra_toolchains": ["@llvm//toolchain:all"],
+        "//command_line_option:platforms": [str(Label("@llvm//platforms:none_wasm32"))],
+    },
+)
+
 def _cc_toolchain_path_mapping_test_impl(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
@@ -254,7 +271,11 @@ def cc_toolchain_path_mapping_test_suite(name):
         name = "direct_msvc_linker_args_test",
         target_under_test = "cc_toolchain_impl",
     )
+    _wasm_link_test(
+        name = "wasm_link_test",
+        target_under_test = ":binary",
+    )
     native.test_suite(
         name = name,
-        tests = [":cc_toolchain_path_mapping_test", "direct_msvc_linker_args_test"],
+        tests = [":cc_toolchain_path_mapping_test", "direct_msvc_linker_args_test", ":wasm_link_test"],
     )

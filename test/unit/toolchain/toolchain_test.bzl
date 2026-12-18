@@ -7,6 +7,7 @@ load("@rules_rust_toolchain_test_target_json//:defs.bzl", "TARGET_JSON")
 load("//rust:defs.bzl", "rust_clippy_aspect", "rust_library", "rust_lto_flag")
 load("//rust:toolchain.bzl", "rust_stdlib_filegroup", "rust_toolchain")
 load("//rust/platform:triple.bzl", "triple")
+load("//test/unit:common.bzl", "assert_argv_contains")
 
 def _toolchain_specifies_target_triple_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -115,6 +116,13 @@ def _compile_tool_inputs_test_impl(ctx):
     rustc_inputs = [file.basename for action in rustc_actions if action.mnemonic == "Rustc" for file in action.inputs.to_list()]
     clippy_inputs = [file.basename for action in clippy_actions if action.mnemonic == "Clippy" for file in action.inputs.to_list()]
 
+    # The toolchain already expanded $(RUST_SYSROOT) in the linker flag.
+    # The compiler must see the linker at that same configured path.
+    rustc = [a for a in rustc_actions if a.mnemonic == "Rustc"][0]
+    linker = [f for f in rustc.inputs.to_list() if f.path.endswith("/bin/mock_rust_lld.exe")][0]
+    assert_argv_contains(env, rustc, "-Clinker=" + linker.path)
+    assert_argv_contains(env, rustc, "--out-dir=" + rustc.outputs.to_list()[0].dirname)
+
     # Bazel exposes the executable's runfiles tree as a single input.
     for basename in ["mock_rustc.exe", "defs.bzl", "wrapper.exe.runfiles"]:
         asserts.true(env, basename in rustc_inputs, "Rustc input missing: %s" % basename)
@@ -128,6 +136,7 @@ forwarded_rustc_lib_test = analysistest.make(_forwarded_rustc_lib_test_impl)
 compile_tool_inputs_test = analysistest.make(
     _compile_tool_inputs_test_impl,
     config_settings = {
+        "//command_line_option:experimental_output_paths": "strip",
         "//command_line_option:extra_toolchains": [str(Label(":test_toolchain"))],
     },
     extra_target_under_test_aspects = [rust_clippy_aspect],
@@ -212,6 +221,7 @@ def _define_test_targets():
         clippy_driver = ":mock_clippy",
         dylib_ext = ".so",
         exec_triple = "x86_64-unknown-none",
+        extra_rustc_flags = ["-Clinker=$(RUST_SYSROOT)/bin/mock_rust_lld.exe"],
         linker = ":mock_rust_lld",
         process_wrapper = ":wrapper_with_runfiles",
         rust_doc = ":mock_rustdoc",
