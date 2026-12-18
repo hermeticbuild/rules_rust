@@ -19,4 +19,10 @@ fn main() {
         "DEP_Z_INCLUDE does not point at the producer's OUT_DIR: {}",
         header.display()
     );
+    println!("cargo:rustc-env=Z_HEADER={}", header.display());
+}
+
+#[test]
+fn read_forwarded_header() {
+    assert_eq!(include_str!(env!("Z_HEADER")), "// generated\n");
 }

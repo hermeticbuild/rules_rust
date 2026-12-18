@@ -82,6 +82,7 @@ def _rust_doc_test_impl(ctx):
     rustdoc_flags.add("--test")
     rustdoc_flags.add_all(ctx.attr.rustdoc_flags)
 
+    test_outputs = [stdout_file, stderr_file, exit_code_file]
     action = rustdoc_compile_action(
         ctx = ctx,
         rust_toolchain = toolchain,
@@ -89,6 +90,7 @@ def _rust_doc_test_impl(ctx):
         crate_info = crate_info,
         rustdoc_flags = rustdoc_flags,
         is_test = True,
+        test_outputs = test_outputs,
     )
 
     action.process_wrapper_flags.add("--stdout-file", stdout_file)
@@ -108,7 +110,7 @@ def _rust_doc_test_impl(ctx):
         tools = action.tools,
         arguments = action.arguments,
         env = action.env,
-        outputs = [stdout_file, stderr_file, exit_code_file],
+        outputs = test_outputs,
         toolchain = Label("//rust:toolchain_type"),
     )
 

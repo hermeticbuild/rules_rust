@@ -22,7 +22,7 @@ pub const SUPPRESS_WARNINGS_ENV: &str = "RULES_RUST_SUPPRESS_BUILD_SCRIPT_WARNIN
 
 pub mod cargo_manifest_dir;
 #[path = "../../../util/process_wrapper/cargo_roots.rs"]
-mod cargo_roots;
+pub mod cargo_roots;
 pub mod vfs_overlay;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -277,14 +277,24 @@ impl BuildScriptOutput {
     }
 
     /// Convert a vector of [BuildScriptOutput] into a list of environment variables.
-    pub fn outputs_to_env(outputs: &[BuildScriptOutput], exec_root: &str, out_dir: &str) -> String {
+    pub fn outputs_to_env(
+        outputs: &[BuildScriptOutput],
+        exec_root: &str,
+        out_dir: &str,
+        directive_path_roots: &[String],
+    ) -> String {
         outputs
             .iter()
             .filter_map(|x| {
                 if let BuildScriptOutput::Env(env) = x {
-                    Some(Self::escape_for_serializing(Self::redact_paths(
-                        env, exec_root, out_dir,
-                    )))
+                    let record = env
+                        .split_once('=')
+                        .and_then(|(key, value)| {
+                            Self::encode_directive_path(value, exec_root, directive_path_roots)
+                                .map(|path| format!("{key}={path}"))
+                        })
+                        .unwrap_or_else(|| Self::redact_paths(env, exec_root, out_dir));
+                    Some(Self::escape_for_serializing(record))
                 } else {
                     None
                 }
@@ -379,12 +389,17 @@ impl BuildScriptOutput {
         }
     }
 
-    /// Only rebind a leading absolute path with the same spelling as the
-    /// execroot and Bazel's generated data directory. Relative paths, changed
-    /// separators, symlink aliases, paths escaping the directory and embedded
-    /// paths retain the existing redaction and may remain layout-dependent.
     fn encode_link_search(arg: &str, exec_root: &str, roots: &[String]) -> Option<String> {
         let (prefix, path) = cargo_roots::search_path(arg)?;
+        Self::encode_directive_path(path, exec_root, roots).map(|path| format!("{prefix}{path}"))
+    }
+
+    /// Only rebind a leading absolute path with the same spelling as the
+    /// execroot and Bazel's generated directory. Relative paths, changed
+    /// separators, symlink aliases, paths escaping the directory and embedded
+    /// paths retain the existing redaction and may remain layout-dependent.
+    /// The leading `${pwd}/${cargo_data:N}` form is reserved in indexed files.
+    fn encode_directive_path(path: &str, exec_root: &str, roots: &[String]) -> Option<String> {
         let path = path
             .strip_prefix(exec_root)?
             .strip_prefix(std::path::is_separator)?;
@@ -394,7 +409,7 @@ impl BuildScriptOutput {
                 return None;
             }
             let suffix = Self::redact_dir_suffix(suffix, exec_root);
-            Some(format!("{prefix}${{pwd}}/${{cargo_data:{index}}}{suffix}"))
+            Some(format!("${{pwd}}/${{cargo_data:{index}}}{suffix}"))
         })
     }
 
@@ -501,7 +516,7 @@ mod tests {
             "DEP_SSH2_VERSION=123\nDEP_SSH2_VERSION_NUMBER=1010107f\nDEP_SSH2_INCLUDE_PATH=${pwd}/include".to_owned()
         );
         assert_eq!(
-            BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", ""),
+            BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", "", &[]),
             "FOO=BAR\nBAR=FOO\nSOME_PATH=${pwd}/beep\nno_trailing_newline=true".to_owned()
         );
         assert_eq!(
@@ -620,7 +635,7 @@ cargo::rustc-env=valid2=2
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(result.len(), 2);
         assert_eq!(
-            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", ""),
+            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", "", &[]),
             "valid1=1\nvalid2=2"
         );
     }
@@ -639,7 +654,7 @@ cargo:rustc-env=valid2=2
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(result.len(), 2);
         assert_eq!(
-            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", ""),
+            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", "", &[]),
             "valid1=1\nvalid2=2"
         );
     }
@@ -680,7 +695,7 @@ cargo::rustc-env=OTHER=/abs/exec_root2/file.rs
         let reader = BufReader::new(buff);
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(
-            BuildScriptOutput::outputs_to_env(&result, "/abs/exec_root", ""),
+            BuildScriptOutput::outputs_to_env(&result, "/abs/exec_root", "", &[]),
             "CARGO_ENCODED_RUSTFLAGS=--sysroot=${pwd}/sysroot\x1f--remap-path-prefix=${pwd}=.\nOTHER=/abs/exec_root2/file.rs"
         );
     }
@@ -708,6 +723,7 @@ cargo::rustc-env=BAR=/abs/exec_root/elsewhere/file.rs
                 &result,
                 "/abs/exec_root",
                 "bazel-out/cfg/bin/_bs.out_dir",
+                &[],
             ),
             "FOO=${pwd}/${out_dir}/op.rs\nBAR=${pwd}/elsewhere/file.rs"
         );

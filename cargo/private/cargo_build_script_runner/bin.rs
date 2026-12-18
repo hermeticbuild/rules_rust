@@ -234,8 +234,13 @@ fn run_buildrs() -> Result<(), String> {
 
     write(
         &env_file,
-        BuildScriptOutput::outputs_to_env(&buildrs_outputs, &exec_root.to_string_lossy(), &out_dir)
-            .as_bytes(),
+        BuildScriptOutput::outputs_to_env(
+            &buildrs_outputs,
+            &exec_root.to_string_lossy(),
+            &out_dir,
+            &directive_path_roots,
+        )
+        .as_bytes(),
     )
     .unwrap_or_else(|e| panic!("Unable to write file {:?}: {:#?}", env_file, e));
     write(
