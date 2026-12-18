@@ -1,24 +1,17 @@
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//cargo:defs.bzl", "cargo_build_script")
+load("//cargo/tests/cargo_build_script:configuration_file.bzl", "configuration_file")
 load("//rust:defs.bzl", "rust_test")
 load(":rlocationpath_failure_test.bzl", "rlocationpath_failure_test")
 
-write_file(
-    name = "target_data",
-    out = "target_data.txt",
-    content = ["la-li-lu-le-lo"],
-)
+configuration_file(name = "target_data.txt")
 
-write_file(
-    name = "exec_data",
-    out = "exec_data.txt",
-    content = ["la-li-lu-le-lo"],
-)
+configuration_file(name = "exec_data.txt")
 
 cargo_build_script(
     name = "build_rs",
     srcs = ["build.rs"],
     build_script_env = {
+        "CFLAGS": "-I$(location target_data.txt) -DVALUE=100%s=$(execpath exec_data.txt)",
         "DATA_EXECPATH": "$(execpath target_data.txt)",
         "DATA_ROOTPATH": "$(rootpath target_data.txt)",
         "TOOL_EXECPATH": "$(execpath exec_data.txt)",
@@ -32,6 +25,7 @@ cargo_build_script(
 rust_test(
     name = "test",
     srcs = ["test.rs"],
+    compile_data = ["target_data.txt"],
     edition = "2018",
     deps = [":build_rs"],
 )

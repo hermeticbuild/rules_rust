@@ -10,7 +10,8 @@ fn test_encoded_rustflags() {
         .collect();
     assert_eq!(flags.len(), 3);
 
-    assert!(flags[0].starts_with("--sysroot"));
+    let sysroot = flags[0].strip_prefix("--sysroot=").unwrap();
+    assert!(std::path::Path::new(sysroot).is_dir(), "{}", sysroot);
 
     // Ensure the `pwd` template has been resolved
     assert!(!flags[0].contains("${pwd}"));
@@ -18,7 +19,7 @@ fn test_encoded_rustflags() {
     assert!(flags[1].starts_with("--remap-path-prefix"));
     assert!(!flags[1].contains("${pwd}"));
 
-    assert_eq!(flags[2], "--cfg=foo=\"bar\"");
+    assert_eq!(flags[2], "--cfg=foo=\"bar%s=100%\"");
 }
 
 /// Ensure Make variables provided by the `toolchains` attribute are expandable.
@@ -39,12 +40,15 @@ fn main() {
     test_encoded_rustflags();
     test_toolchain_var();
 
-    // Pass the execution-root-relative tool path to the rust_test.
-    let tool_path = std::env::var("TOOL").unwrap().replace('\\', "/");
-    let (_, relative_tool_path) = tool_path
-        .split_once("/bazel-out/")
-        .expect("tool path does not contain bazel-out");
-    println!("cargo:rustc-env=TOOL_PATH=bazel-out/{}", relative_tool_path);
+    // The child runs from the manifest directory and reads its generated runfile.
+    let output = std::process::Command::new(std::env::var("TOOL").unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    println!(
+        "cargo:rustc-env=TOOL_CONFIG={}",
+        String::from_utf8(output.stdout).unwrap()
+    );
 
     // Assert that the cc and rust toolchain env vars existed and were executable.
     // We don't assert what happens when they're executed (in particular, we don't check for a

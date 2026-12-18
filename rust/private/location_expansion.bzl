@@ -12,7 +12,7 @@ expressions still use Bazel's existing location-then-Make expansion.
 Replace this module when expanders.bzl can preserve these semantics.
 """
 
-visibility("private")
+visibility("//cargo/private")
 
 _LOCATION_FUNCTIONS = ("location", "locations", "execpath", "execpaths")
 _DIRECTIVES = ["$(%s " % name for name in _LOCATION_FUNCTIONS]
@@ -25,25 +25,36 @@ def _has_location_expansion(values):
                 return True
     return False
 
-def _make(ctx, targets):
+def _make(ctx, targets, known_variables = {}, variable_files = {}):
     """Share a lazy file lookup across values expanded against the same targets."""
     files = {}
 
     def tokens(value):
-        return _tokens(ctx, value, targets, files)
+        return _tokens(ctx, value, targets, files, known_variables, variable_files)
 
     return struct(tokens = tokens)
 
-def _tokens(ctx, value, targets, files):
+def _tokens(ctx, value, targets, files, known_variables, variable_files):
     """Return literal strings and Files, or None if a location cannot be bound."""
 
     # Leave label resolution, alias handling, plural ordering and errors to
     # Bazel. Only bind paths returned by an explicit macro, never user text.
+    def expand_literal(literal):
+        return ctx.expand_make_variables(value, ctx.expand_location(literal, targets), known_variables)
+
     parts = []
     chunks = value.split("$(")
     literal = chunks[0]
     for chunk in chunks[1:]:
         expr, close, rest = chunk.partition(")")
+        if close and expr in variable_files:
+            # Make variables keep the caller's prefix, unlike locations.
+            file = variable_files[expr]
+            if not file or literal.endswith("$"):
+                return None
+            parts.extend([expand_literal(literal), file])
+            literal = rest
+            continue
         if not close or expr.partition(" ")[0] not in _LOCATION_FUNCTIONS:
             literal += "$(" + chunk
             continue
@@ -68,20 +79,24 @@ def _tokens(ctx, value, targets, files):
         # caller's existing expansion and mapping fallback.
         if not all([path in files for path in paths]):
             return None
-        parts.append(ctx.expand_make_variables(value, ctx.expand_location(literal, targets), {}))
+        parts.append(expand_literal(literal))
         for i, path in enumerate(paths):
             parts.extend([" ${pwd}/" if i else "${pwd}/", files[path]])
         literal = rest
-    parts.append(ctx.expand_make_variables(value, ctx.expand_location(literal, targets), {}))
+    parts.append(expand_literal(literal))
     return parts
 
-def _matches_generated_value(tokens, value):
-    """Check a configured value without retaining an extra expanded string."""
+def _generated_value(tokens):
+    """Return the configured spelling only for values with generated files."""
     if not any([type(t) == "File" and not t.is_source for t in tokens]):
-        return False
-    return value == "".join([t.path if type(t) == "File" else t for t in tokens])
+        return None
+    return "".join([t.path if type(t) == "File" else t for t in tokens])
+
+def _matches_generated_value(tokens, value):
+    return value != None and value == _generated_value(tokens)
 
 location_expansion = struct(
+    generated_value = _generated_value,
     has_location_expansion = _has_location_expansion,
     make = _make,
     matches_generated_value = _matches_generated_value,
