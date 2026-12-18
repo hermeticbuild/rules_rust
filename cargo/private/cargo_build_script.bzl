@@ -485,9 +485,9 @@ def _create_runfiles_dir(
 def _get_dirname(file):
     return file.dirname
 
-def _env_path(file, format = "%s", map_each = None):
-    """Keep the File until Bazel expands the runner's arguments."""
-    return struct(file = file, format = format, map_each = map_each)
+def _env_path(source, format = "%s", map_each = None):
+    """Keep the File or tool selection until Bazel expands the runner's arguments."""
+    return struct(source = source, format = format, map_each = map_each)
 
 def _build_script_env_locations(ctx, data, known_variables, expanded, toolchain, cargo, output_root):
     """Return generated location tokens by key, or None to keep configured paths."""
@@ -522,29 +522,25 @@ def _build_script_env_locations(ctx, data, known_variables, expanded, toolchain,
 
 _NATIVE_TOOLS = ["CC", "CXX", "AR", "LD"]
 
-def _bind_cc_tools(env, cc_toolchain, output_root):
-    # cc_common returns strings. Only inspect the toolchain depset when
-    # at least one selected tool is under Bazel's output root.
-    requested = {}
-    for key in _NATIVE_TOOLS:
-        path = env[key]
-        if type(path) == "string" and path.startswith(output_root):
-            requested[path] = []
-    if not requested:
-        return
+def _cc_tool_path(tool):
+    return cc_common.get_tool_for_action(
+        feature_configuration = tool.feature_configuration,
+        action_name = tool.action_name,
+    )
 
-    # Match the complete configured path, including the exec configuration.
-    # Leave unmatched and ambiguous tool paths as strings.
-    for file in cc_toolchain.all_files.to_list():
-        if not file.is_source and file.path in requested:
-            requested[file.path].append(file)
-    for key in _NATIVE_TOOLS:
-        matches = requested.get(env[key])
-        if matches and len(matches) == 1:
-            env[key] = _env_path(matches[0])
+def _cc_tool(feature_configuration, action_name, output_root, path = None):
+    tool = struct(feature_configuration = feature_configuration, action_name = action_name)
+    if path == None:
+        path = _cc_tool_path(tool)
+
+    # Resolve generated tools with the runner's path mapper. Searching all_files
+    # would flatten the toolchain for every script and miss tools inside trees.
+    if path.startswith(output_root):
+        return _env_path(tool, map_each = _cc_tool_path)
+    return path
 
 def _native_paths_supported(env, linker_env, output_root):
-    # Feature operands, paths inside JSON overlays and unmatched tools are
+    # Feature operands, paths inside JSON overlays and tool overrides are
     # opaque strings. Keep the configured layout instead of rewriting them.
     keys = _NATIVE_TOOLS + ["CFLAGS", "CXXFLAGS", "LDFLAGS", "INCLUDE", "RULES_RUST_JSON_VFS_OVERLAYS"]
     for key in keys + list(linker_env):
@@ -677,14 +673,17 @@ def _cargo_build_script_impl(ctx):
     vfs_overlays = {} if _feature_enabled(ctx, "cargo-rebase-json-vfs-overlays") else None
     linker, _, link_args, linker_env = get_linker_and_args(ctx, "bin", toolchain, cc_toolchain, feature_configuration, None)
     env.update(**linker_env)
-    env["LD"] = _env_path(toolchain.linker) if toolchain.linker and linker == toolchain.linker.path else linker
+    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+    if toolchain.linker and linker == toolchain.linker.path:
+        env["LD"] = _env_path(toolchain.linker)
+    else:
+        env["LD"] = _cc_tool(feature_configuration, ACTION_NAMES.cpp_link_executable, output_root, linker)
     env["LDFLAGS"] = " ".join(_pwd_flags(link_args, vfs_overlays, runfiles_dir.path))
 
     # Defaults for cxx flags.
     env["ARFLAGS"] = ""
     env["CFLAGS"] = ""
     env["CXXFLAGS"] = ""
-    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
     if cc_toolchain:
         # MSVC requires INCLUDE to be set
         cc_c_args, cc_cxx_args, cc_env = get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration)
@@ -698,25 +697,14 @@ def _cargo_build_script_impl(ctx):
 
         toolchain_tools.append(cc_toolchain.all_files)
 
-        env["CC"] = cc_common.get_tool_for_action(
-            feature_configuration = feature_configuration,
-            action_name = ACTION_NAMES.c_compile,
-        )
-        env["CXX"] = cc_common.get_tool_for_action(
-            feature_configuration = feature_configuration,
-            action_name = ACTION_NAMES.cpp_compile,
-        )
-        env["AR"] = cc_common.get_tool_for_action(
+        env["CC"] = _cc_tool(feature_configuration, ACTION_NAMES.c_compile, output_root)
+        env["CXX"] = _cc_tool(feature_configuration, ACTION_NAMES.cpp_compile, output_root)
+        ar = cc_common.get_tool_for_action(
             feature_configuration = feature_configuration,
             action_name = ACTION_NAMES.cpp_link_static_library,
         )
 
-        # Many C/C++ toolchains are missing an action_config for AR because
-        # one was never included in the unix_cc_toolchain_config.
-        if not env["AR"]:
-            env["AR"] = cc_toolchain.ar_executable
-
-        if paths.basename(env["AR"]).find("libtool") != -1:
+        if paths.basename(ar or cc_toolchain.ar_executable).find("libtool") != -1:
             # cc-rs passes cq and s, and llvm-ar enables deterministic archives by default.
             # Empty ARFLAGS provides the rcsD behavior used by @llvm's C++ toolchain
             # without passing a second archive operation to llvm-ar.
@@ -724,8 +712,11 @@ def _cargo_build_script_impl(ctx):
             env["AR"] = llvm_ar.path if llvm_ar.is_source else _env_path(llvm_ar)
             env["ARFLAGS"] = ""
             toolchain_tools.append(ctx.attr._llvm_ar[DefaultInfo].files)
-
-        _bind_cc_tools(env, cc_toolchain, output_root)
+        elif ar:
+            env["AR"] = _cc_tool(feature_configuration, ACTION_NAMES.cpp_link_static_library, output_root, ar)
+        else:
+            # Legacy toolchains can supply an archiver without an action config.
+            env["AR"] = cc_toolchain.ar_executable
 
         # Populate CFLAGS and CXXFLAGS that cc-rs relies on when building from source, in particular
         # to determine the deployment target when building for apple platforms (`macosx-version-min`
@@ -992,7 +983,7 @@ def _cargo_build_script_impl(ctx):
         )
 
     # Toolchain and build_script_env overrides have already replaced defaults.
-    # Only the remaining File-backed values need the runner's execution paths.
+    # Only the remaining deferred values need the runner's execution paths.
     action_env = {}
     for key, value in env.items():
         if type(value) == "string":
@@ -1001,7 +992,7 @@ def _cargo_build_script_impl(ctx):
             args.add_joined(["--env=" + key + "="] + value, join_with = "", expand_directories = False)
         else:
             args.add_all(
-                [value.file],
+                [value.source],
                 map_each = value.map_each,
                 format_each = "--env=" + key + "=" + value.format,
                 expand_directories = False,
