@@ -119,6 +119,18 @@ def _test_cc_config_impl(ctx):
         )
         files.append(tools)
         ar_path = "../" * len(ctx.label.package.split("/")) + tools.path + "/ar"
+        sdk = "%{path:" + tools.path + "}"
+        features.append(feature(
+            name = "generated_sdk",
+            flag_sets = [flag_set(
+                actions = [ACTION_NAMES.c_compile, ACTION_NAMES.cpp_compile],
+                flag_groups = [flag_group(flags = ["--sysroot=" + sdk])],
+            )],
+            env_sets = [
+                env_set(actions = [ACTION_NAMES.c_compile], env_entries = [env_entry(key = "INCLUDE", value = sdk)]),
+                env_set(actions = [ACTION_NAMES.cpp_link_executable], env_entries = [env_entry(key = "LIB", value = sdk)]),
+            ],
+        ))
 
     if ctx.attr.legacy_cc_toolchain:
         tool_paths = [
@@ -235,6 +247,11 @@ def _cc_args_and_env_analysis_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
     cargo_action = tut[DepActionsInfo].actions[0]
+    script_env = dict(cargo_action.env)
+    for arg in cargo_action.argv:
+        if arg.startswith("--env="):
+            key, _, value = arg[len("--env="):].partition("=")
+            script_env[key] = value
 
     overlay_path = ""
     if ctx.attr.expected_vfs_source:
@@ -246,13 +263,13 @@ def _cc_args_and_env_analysis_test_impl(ctx):
         if env_var == "AR" and ctx.attr.expect_tree_ar:
             tools = [f for f in cargo_action.inputs.to_list() if f.is_directory and f.path.endswith(".tools")][0]
             directory = "bazel-out/cfg/bin/" + tools.short_path if ctx.attr.strip else tools.path
-            expected = directory + "/ar"
-            asserts.true(
-                env,
-                cargo_action.env.get("AR") == expected or "--env=AR=" + expected in cargo_action.argv,
-                "Expected AR at " + expected,
-            )
-            continue
+            expected_path = directory + "/ar"
+            if ctx.attr.expect_generated_sdk:
+                for key in ["CFLAGS", "CXXFLAGS"]:
+                    asserts.true(env, "--sysroot=${pwd}/" + directory in script_env[key].split(" "), script_env[key])
+                asserts.true(env, "-LIBPATH:${pwd}/" + directory in script_env["LDFLAGS"].split(" "), script_env["LDFLAGS"])
+                asserts.equals(env, "${pwd}/" + directory, script_env["INCLUDE"])
+                asserts.equals(env, directory, script_env["LIB"])
         if env_var == "AR" and ctx.attr.expect_llvm_ar:
             expected_path = ctx.file._llvm_ar.path
         if ctx.attr.legacy_cc_toolchain and env_var == "CXX":
@@ -261,7 +278,7 @@ def _cc_args_and_env_analysis_test_impl(ctx):
             # See: https://github.com/bazelbuild/bazel/blob/14840856986f21b54330e352b83d687825648889/src/main/starlark/builtins_bzl/common/cc/toolchain_config/legacy_features.bzl#L1296-L1304
             expected_path = _EXPECTED_CC_TOOLCHAIN_TOOLS["CC"]
 
-        actual_path = cargo_action.env.get(env_var)
+        actual_path = script_env.get(env_var)
         asserts.false(
             env,
             actual_path == None,
@@ -284,7 +301,7 @@ def _cc_args_and_env_analysis_test_impl(ctx):
     }
 
     for env_var, expected_flags in _ENV_VAR_TO_EXPECTED_ARGS.items():
-        actual_flags = cargo_action.env[env_var].split(" ")
+        actual_flags = script_env[env_var].split(" ")
         if not cargo_action.env["TARGET"].endswith("-msvc"):
             expected_flags = expected_flags + ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
         for flag in expected_flags:
@@ -300,7 +317,7 @@ def _cc_args_and_env_analysis_test_impl(ctx):
         "CXXFLAGS": ctx.attr.forbidden_cxxflags,
     }.items():
         for flag in forbidden_flags:
-            asserts.false(env, flag in cargo_action.env[env_var].split(" "), "{} must not contain {}".format(env_var, flag))
+            asserts.false(env, flag in script_env[env_var].split(" "), "{} must not contain {}".format(env_var, flag))
 
     arflags = cargo_action.env["ARFLAGS"]
     asserts.equals(
@@ -313,7 +330,7 @@ def _cc_args_and_env_analysis_test_impl(ctx):
     )
 
     if ctx.attr.expected_include:
-        actual_include = cargo_action.env.get("INCLUDE")
+        actual_include = script_env.get("INCLUDE")
         asserts.equals(
             env,
             ctx.attr.expected_include,
@@ -326,6 +343,7 @@ def _cc_args_and_env_analysis_test_impl(ctx):
 _CC_ARGS_AND_ENV_TEST_ATTRS = {
     "expect_llvm_ar": attr.bool(default = False),
     "expect_tree_ar": attr.bool(),
+    "expect_generated_sdk": attr.bool(),
     "expected_cflags": attr.string_list(default = ["-Wall"]),
     "expected_cxxflags": attr.string_list(default = ["-fno-rtti"]),
     "expected_include": attr.string(default = ""),
@@ -453,16 +471,18 @@ def json_vfs_forwarding_test(name):
         expected_vfs_source = "external/sdk/overlay.json",
     )
 
-def tree_archiver_test(name, use_bindir = False):
+def tree_archiver_test(name, use_bindir = False, generated_sdk = False):
     cargo_build_script_with_extra_cc_compile_flags(
         name = name + "/script",
         ar_path = "",
         build_script_env = {"CXXFLAGS": "-I$${pwd}/$(BINDIR)"} if use_bindir else {},
+        features = ["generated_sdk"] if generated_sdk else [],
     )
     cc_args_and_env_analysis_test(
         name = name,
         target_under_test = name + "/script",
         expect_tree_ar = True,
+        expect_generated_sdk = generated_sdk,
         strip = False if use_bindir else select({
             "//cargo/private:strip_output_paths": True,
             "//conditions:default": False,
