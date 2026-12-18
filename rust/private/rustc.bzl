@@ -1471,8 +1471,12 @@ def construct_arguments(
     # their ${out_dir} against the producing script before merging the flags.
     # Custom BuildInfo producers must use the same token even without mapping.
     # A key containing the producer's path may not exist in the reader's layout.
+    flags_support_path_mapping = True
     if build_flags_files:
-        owners = {f: [] for f in build_flags_files.to_list()}
+        # Only inherited searches are eligible. None distinguishes a file
+        # without a BuildInfo from one whose producer has no OUT_DIR.
+        flags_support_path_mapping = build_info == None
+        owners = {f: None for f in build_flags_files.to_list()}
         infos = dep_info.transitive_build_infos.to_list()
         for info in infos:
             roots = getattr(info, "directive_path_roots", ())
@@ -1483,6 +1487,10 @@ def construct_arguments(
                 flag_file = getattr(info, field, None)
                 if flag_file not in owners:
                     continue
+                if field != "link_search_paths" or not getattr(info, "directive_paths_are_portable", False):
+                    flags_support_path_mapping = False
+                if owners[flag_file] == None:
+                    owners[flag_file] = []
                 if roots and field != "linker_flags":
                     _add_cargo_file_roots(process_wrapper_flags, cargo_roots, flag_file, roots)
                 if info.out_dir:
@@ -1495,6 +1503,10 @@ def construct_arguments(
                     _add_cargo_root(process_wrapper_flags, info.out_dir, cargo_roots.pop(info.out_dir))
 
         for flag_file, directories in owners.items():
+            if directories == None:
+                flags_support_path_mapping = False
+                continue
+
             # --out-dir covers direct-only files. Pass all owners of a shared
             # file so the wrapper can reject ambiguous uses of ${out_dir}.
             if directories == [out_dir]:
@@ -2037,7 +2049,7 @@ def construct_arguments(
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
         extra_rustc_flags = rust_flags_args,
-        flags_support_path_mapping = not unmapped_location,
+        flags_support_path_mapping = flags_support_path_mapping and not unmapped_location,
         supports_path_mapping = not unmapped_location and not (rustc_env_attr and has_location_expansion(rustc_env_attr.values())),
         all = all_args,
     )
@@ -2740,8 +2752,8 @@ def rustc_compile(
                 _link_inputs_support_mapping(linker_inputs)
             )
 
-        # Opt the full and metadata actions in together. Pre-expanded environments
-        # and paths inside user or build-script files cannot be rebound here.
+        # Opt the full and metadata actions in together. Only inherited
+        # Cargo search files can be rebound here.
         locations = None
         if (allow_path_mapping and
             not embeds_paths and
@@ -2749,7 +2761,7 @@ def rustc_compile(
             args.flags_support_path_mapping and
             not skip_expanding_rustc_env and
             not build_env_files and
-            not build_flags_files and
+            not lint_files and
             all([_can_defer_env(key, env[key], stamp) for key in link_env_sources])):
             locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
         execution_requirements = {"supports-path-mapping": ""} if locations != None else {}

@@ -865,7 +865,10 @@ def _cargo_build_script_impl(ctx):
     if ctx.attr.encode_directive_paths and retain_list:
         data_roots.append(runfiles_dir)
 
-    supports_path_mapping = ctx.attr.encode_directive_paths and native_safe and env_locations != None
+    # A configured runner can still emit portable search paths, e.g. when
+    # only its compiler flags require a particular sandbox layout.
+    directive_paths_are_portable = ctx.attr.encode_directive_paths and env_locations != None
+    supports_path_mapping = directive_paths_are_portable and native_safe
     has_generated_files = False
     if ctx.attr.encode_directive_paths and build_script_data:
         # An individual generated file exposed by a location or DEP_* may
@@ -881,6 +884,7 @@ def _cargo_build_script_impl(ctx):
             else:
                 has_generated_files = True
                 if f in exposed:
+                    directive_paths_are_portable = False
                     supports_path_mapping = False
 
     # A script can forward a path from DEP_* without ever opening it. Keep
@@ -901,6 +905,11 @@ def _cargo_build_script_impl(ctx):
                     build_script_inputs.append(dep_build_info.out_dir)
                 if getattr(dep_build_info, "dep_env", None) != dep_env_file:
                     continue
+
+                # DEP_* can become a link search path without the forwarding
+                # script having the corresponding file in its own data.
+                if not getattr(dep_build_info, "directive_paths_are_portable", False):
+                    directive_paths_are_portable = False
                 if dep_build_info.out_dir:
                     owners[dep_build_info.out_dir] = None
 
@@ -1031,6 +1040,7 @@ def _cargo_build_script_impl(ctx):
             cdylib_link_flags = cdylib_link_flags,
             build_script_data = build_script_data,
             directive_path_roots = directive_path_roots,
+            directive_paths_are_portable = directive_paths_are_portable,
             compile_data = depset([runfiles_dir] + extra_output),
         ),
         OutputGroupInfo(

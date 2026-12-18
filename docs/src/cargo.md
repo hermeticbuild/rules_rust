@@ -60,6 +60,16 @@ toolchain flag naming a generated sysroot and a location exposing a single
 generated data file that the script might export to its compiler. Other
 scripts in the same build can still run mapped.
 
+When a script receives an individual generated file via a location, even a
+downstream crate can need configured paths. The script could advertise the
+file's parent as a native library search directory, directly or via `DEP_*`.
+Prefer a generated directory or the script's `OUT_DIR` for native archives.
+
+Custom `BuildInfo` producers can opt in to mapping inherited searches by
+setting `directive_paths_are_portable = True`. Only do so if paths in both
+`link_search_paths` and `dep_env` resolve in the reader's layout. If omitted,
+consumers of the search file keep configured paths.
+
 ## Toolchain
 
 - [cargo_toolchain](./cargo_toolchain.md) — Provide the `cargo` binary that
