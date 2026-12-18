@@ -2772,7 +2772,6 @@ def rustc_compile(
             )
             allow_path_mapping = (
                 not apple_cdylib and
-                rust_toolchain.target_arch not in ("wasm32", "wasm64") and
                 _link_inputs_support_mapping(ctx, linker_inputs)
             )
 
