@@ -120,11 +120,15 @@ def _proc_macro_rpath_impl(ctx):
 
     # The linker reads the interface, but the loader must search the runtime directory.
     asserts.true(env, lib.interface_library in action.inputs.to_list())
+    asserts.true(env, "--out-dir=bazel-out/cfg/bin/" + ctx.label.package in action.argv)
     runtime_dir = lib.dynamic_library.short_path.rpartition("/")[0]
     asserts.true(env, any([runtime_dir in arg for arg in action.argv]), "Missing runtime search path for " + runtime_dir)
     return analysistest.end(env)
 
-proc_macro_rpath_test = analysistest.make(_proc_macro_rpath_impl)
+proc_macro_rpath_test = analysistest.make(
+    _proc_macro_rpath_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 
 def _proc_macro_does_not_leak_lib_deps_test():
     rust_library(
