@@ -579,7 +579,10 @@ def _native_dep_test():
 def _linkopts_propagate_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
-    action = tut.actions[0]
+    action = [a for a in tut.actions if a.mnemonic == "Rustc"][0]
+    assert_argv_contains_prefix(env, action, "--out-dir=bazel-out/cfg/bin/")
+    if any([a.mnemonic == "CppLinkstampCompile" for a in tut.actions]):
+        assert_argv_contains_prefix(env, action, "-Clink-args=bazel-out/cfg/bin/")
 
     # Ensure linkopts from direct (-Llinkoptdep1) and transitive
     # (-Llinkoptdep2) dependencies are propagated.
@@ -595,7 +598,10 @@ def _linkopts_propagate_test_impl(ctx):
     )
     return analysistest.end(env)
 
-linkopts_propagate_test = analysistest.make(_linkopts_propagate_test_impl)
+linkopts_propagate_test = analysistest.make(
+    _linkopts_propagate_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 
 def _linkopts_test():
     rust_binary(
@@ -609,6 +615,7 @@ def _linkopts_test():
         name = "linkopts_native_dep_a",
         srcs = ["native_dep.cc"],
         linkopts = ["-Llinkoptdep1"],
+        linkstamp = "bar.cc",
         deps = [":linkopts_native_dep_b"],
     )
 
