@@ -663,6 +663,14 @@ def _get_linker_args(linker_config):
 
     return link_args
 
+# Cargo's runner needs the same linker selection, filtering and C++ feature
+# expansion as rustc, with its own action's path mapper.
+linker = struct(
+    configure = _get_linker_config,
+    args = _get_linker_args,
+    env = _get_cc_env,
+)
+
 _EMPTY_MACOS_SDKROOT = Label("//rust/private:empty_macos_sdkroot")
 
 def _apple_sdkroot(attr):
