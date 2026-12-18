@@ -834,7 +834,14 @@ def _cargo_build_script_impl(ctx):
     args.add(env_out, format = "--env_out=%s")
     args.add(flags_out, format = "--flags_out=%s")
     args.add(link_flags, format = "--link_flags=%s")
-    args.add(link_search_paths, format = "--link_search_paths=%s")
+
+    # Replace a required output argument so an older runner cannot silently
+    # ignore the check while we omit both files from BuildInfo.
+    allow_transitive_path_mapping = ctx.attr.allow_transitive_path_mapping
+    args.add(
+        link_search_paths,
+        format = "--assert_no_transitive_link_flags=%s" if allow_transitive_path_mapping else "--link_search_paths=%s",
+    )
     args.add(cdylib_link_flags, format = "--cdylib_link_flags=%s")
     args.add(bin_link_flags, format = "--bin_link_flags=%s")
     args.add(dep_env_out, format = "--dep_env_out=%s")
@@ -869,12 +876,14 @@ def _cargo_build_script_impl(ctx):
     if ctx.attr.encode_directive_paths and retain_list:
         data_roots.append(runfiles_dir)
 
-    supports_path_mapping = (
+    # A configured runner can still emit portable paths. An explicit opt-out
+    # also covers paths hidden in encoded DEP_* values, so propagate it to readers.
+    directive_paths_are_portable = (
         ctx.attr.encode_directive_paths and
-        native_safe and
         env_locations != None and
-        not has_generated_rustc_flags(query_flags, toolchain)
+        "no-rust-path-mapping" not in ctx.attr.tags
     )
+    data_supports_path_mapping = True
     has_generated_files = False
     if ctx.attr.encode_directive_paths and build_script_data:
         # An individual generated file exposed by a location or DEP_* may
@@ -890,7 +899,7 @@ def _cargo_build_script_impl(ctx):
             else:
                 has_generated_files = True
                 if f in exposed:
-                    supports_path_mapping = False
+                    directive_paths_are_portable = False
 
     # A script can forward a path from DEP_* without ever opening it. Keep
     # its identity with the output records, without adding it to data.
@@ -910,13 +919,18 @@ def _cargo_build_script_impl(ctx):
                     build_script_inputs.append(dep_build_info.out_dir)
                 if getattr(dep_build_info, "dep_env", None) != dep_env_file:
                     continue
+
+                # DEP_* can become a link search path without the forwarding
+                # script having the corresponding file in its own data.
+                if not getattr(dep_build_info, "directive_paths_are_portable", False):
+                    directive_paths_are_portable = False
                 if dep_build_info.out_dir:
                     owners[dep_build_info.out_dir] = None
 
                 # The producer may export an individual file also present in
                 # this script's data. Do not flatten its runfiles to check.
                 if has_generated_files and getattr(dep_build_info, "build_script_data", None):
-                    supports_path_mapping = False
+                    data_supports_path_mapping = False
                 incoming = getattr(dep_build_info, "directive_path_roots", ())
                 if incoming:
                     file_roots[(dep_env_file, incoming)] = None
@@ -971,7 +985,7 @@ def _cargo_build_script_impl(ctx):
             # Two configurations of a tree can map to one path even when
             # their contents match. The writer must still select the right slot.
             if i and f.short_path == ordered[i - 1].short_path:
-                supports_path_mapping = False
+                data_supports_path_mapping = False
             slots[f] = str(i)
         for dep_env_file, incoming in file_roots:
             args.add("--cargo-file-roots", dep_env_file)
@@ -1012,6 +1026,15 @@ def _cargo_build_script_impl(ctx):
     if native_suffixes:
         args.add_all([struct(config = config, suffixes = native_suffixes)], map_each = _native_assignments)
 
+    # A DEP_* value can pass through several scripts before one opens
+    # the file. Each runner needs the same guarantee as its consumers.
+    supports_path_mapping = (
+        directive_paths_are_portable and
+        data_supports_path_mapping and
+        native_safe and
+        not has_generated_rustc_flags(query_flags, toolchain)
+    )
+
     if supports_path_mapping:
         # Mapping can reorder the sources of a manifest entry. Only the
         # runner sees every destination after tree artifacts are expanded.
@@ -1045,11 +1068,12 @@ def _cargo_build_script_impl(ctx):
             dep_env = dep_env_out,
             flags = flags_out,
             linker_flags = link_flags,
-            link_search_paths = link_search_paths,
+            link_search_paths = None if allow_transitive_path_mapping else link_search_paths,
             bin_link_flags = bin_link_flags,
-            cdylib_link_flags = cdylib_link_flags,
+            cdylib_link_flags = None if allow_transitive_path_mapping else cdylib_link_flags,
             build_script_data = build_script_data,
             directive_path_roots = directive_path_roots,
+            directive_paths_are_portable = directive_paths_are_portable,
             compile_data = depset([runfiles_dir] + extra_output),
         ),
         OutputGroupInfo(
@@ -1088,6 +1112,14 @@ cargo_build_script = rule(
         "allow_build_script_to_detect_nonhermetic_paths": attr.bool(
             default = False,
             doc = "Allow build scripts to emit absolute host-system paths in rustc-link-search, rustc-env, or metadata directives.",
+        ),
+        "allow_transitive_path_mapping": attr.bool(
+            default = False,
+            doc = dedent("""\
+                Promise that downstream crates can safely read outputs in a different path
+                layout, including during macro expansion. The runner rejects exported link
+                searches and cdylib link arguments. Direct metadata keeps its usual checks.
+            """),
         ),
         "build_script_env": attr.string_dict(
             doc = "Environment variables for build scripts.",

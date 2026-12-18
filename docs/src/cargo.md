@@ -42,6 +42,13 @@ It leaves the text inside an environment file unchanged.
 - Pass one generated path per **`DEP_*` value**. Use separate variables for
   `OUT_DIR/a` and `OUT_DIR/b`. In `OUT_DIR/a:OUT_DIR/b`, the runner only
   rebinds the leading path.
+- If a script encodes a path inside metadata (for example, in a hex string),
+  the runner cannot rebind it. Prefer passing the path separately. Otherwise
+  add `tags = ["no-rust-path-mapping"]` to the **producing** `cargo_build_script`.
+  This keeps the producer and scripts reading or forwarding its metadata
+  through `link_deps` on configured paths. It can also reduce cache sharing
+  for Rust compilations. An absolute path into another action's sandbox
+  still cannot be reused.
 - Generate shared headers under the script's `OUT_DIR`. If another rule
   generates them, give the script a directory artifact in `data` and make it
   available to the reader. A generator can declare that directory with
@@ -73,6 +80,17 @@ environment entries with `%{path:...}` and use Bazel with the
 [tool, argument and environment fixes](https://github.com/bazelbuild/bazel/pull/30789).
 A path hidden in an opaque flag can still point into the wrong directory
 under strip.
+
+When a script receives an individual generated file via a location, even a
+downstream crate can need configured paths. The script could advertise the
+file's parent as a native library search directory, directly or via `DEP_*`.
+Prefer a generated directory or the script's `OUT_DIR` for native archives.
+
+Custom `BuildInfo` producers can opt in to mapping by setting
+`directive_paths_are_portable = True`. Only do so when all emitted environment
+and flag files resolve paths in the reader's layout. Omitting the field keeps
+consumers of inherited searches and matching `dep_env` files configured,
+including build scripts that only forward a `DEP_*` value.
 
 ## Toolchain
 
