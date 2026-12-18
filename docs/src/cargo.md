@@ -20,6 +20,51 @@ generated env vars, `[lints]` tables) without switching build systems.
   from a `Cargo.toml` and produce a [`rust_lint_config`](./rust_lint_config.md)
   target from it, so Cargo-defined lints apply to Bazel-built crates.
 
+## Passing paths between build scripts
+
+With path mapping enabled, two actions in the same build can see the same
+header at different paths. Bazel maps the files it stages for each action.
+It leaves the text inside an environment file unchanged.
+
+- Keep values in **`build_script_env_files`** portable. A generated file containing
+  `MODE=release` is fine. A value such as
+  `HEADERS=${pwd}/bazel-out/k8-fastbuild/bin/pkg/include` can break when the
+  reader sees `bazel-out/cfg`. Expanding `${pwd}` only changes the working
+  directory prefix. These files have no associated output directory.
+- When replacing a build script with **`cargo_dep_env`**, use `out_dir` for the
+  generated directory and `src` for the metadata file. Write
+  `DEP_X_INCLUDE=${pwd}/${out_dir}/include` in `src` so each consuming script
+  finds the headers in its own sandbox. When you supply `out_dir`, the
+  leading `${pwd}/${out_dir}` path component is reserved even with mapping
+  disabled. A bare `${out_dir}` remains literal.
+- Pass one generated path per **`DEP_*` value**. Use separate variables for
+  `OUT_DIR/a` and `OUT_DIR/b`. In `OUT_DIR/a:OUT_DIR/b`, the runner only
+  rebinds the leading path.
+- Generate shared headers under the script's `OUT_DIR`. If another rule
+  generates them, give the script a directory artifact in `data` and make it
+  available to the reader. A generator can declare that directory with
+  `ctx.actions.declare_directory`. A `filegroup` of separate generated files
+  still consists of individual files. Knowing the path of `config.h` does
+  not tell the runner how to resolve a sibling `other.h` that the script
+  computes from it. Rebinding individual generated files is unsupported,
+  even when an intermediate script only forwards the path through `DEP_*`.
+
+The action opening a file still needs that input. If it already has the file,
+adding another dependency cannot fix a stale path in the metadata.
+
+Prefer `$(execpath :headers)` in `build_script_env` over constructing a path
+with `$(BINDIR)` or `$(GENDIR)`. These directory variables do not identify
+an artifact and keep the script on configured paths.
+
+For `cargo::rustc-link-arg`, the runner can rebind a whole object path or a
+joined `-L<directory>` argument under `OUT_DIR` or a known generated directory.
+Paths embedded in linker-specific syntax such as `-Wl,...` cannot be rebound.
+
+A script may keep configured paths under strip. Examples include an opaque
+toolchain flag naming a generated sysroot and a location exposing a single
+generated data file that the script might export to its compiler. Other
+scripts in the same build can still run mapped.
+
 ## Toolchain
 
 - [cargo_toolchain](./cargo_toolchain.md) — Provide the `cargo` binary that

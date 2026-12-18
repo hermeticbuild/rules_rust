@@ -140,7 +140,9 @@ def cargo_build_script(
         allow_build_script_to_detect_nonhermetic_paths (bool, optional): Allow the build script to emit absolute host-system paths in rustc-link-search, rustc-env, or metadata directives.
         build_script_env (dict, optional): Environment variables for build scripts.
         build_script_env_files (list of label, optional): Files containing additional environment variables to set
-            when running the build script.
+            when running the build script. With path mapping, keep values portable across actions.
+            Bazel maps the file itself but leaves paths inside it unchanged. Expanding `${pwd}`
+            does not update a configuration name embedded in a path.
         emit_warnings (bool, optional): Whether to forward `cargo::warning=` lines from the build script
             to stderr. Honored only when
             `@rules_rust//cargo/settings:emit_build_script_warnings` is `auto` (the
