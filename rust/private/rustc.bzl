@@ -190,7 +190,8 @@ def collect_deps(
         proc_macro_deps,
         aliases,
         extra_named_deps = None,
-        collect_linkstamps = True):
+        collect_linkstamps = True,
+        requires_configured_runtime = False):
     """Walks through dependencies and collects the transitive dependencies.
 
     Args:
@@ -199,6 +200,7 @@ def collect_deps(
         aliases (dict): A dict mapping aliased targets to their actual Crate information.
         extra_named_deps (depset[AliasableDepInfo], optional): Extra named dependencies.
         collect_linkstamps (bool, optional): Whether to inspect C++ deps for linkstamps.
+        requires_configured_runtime (bool): This crate embeds a path it will open when loaded by rustc.
 
     Returns:
         tuple: Returns a tuple of:
@@ -214,6 +216,7 @@ def collect_deps(
 
     transitive_data = []
     transitive_proc_macro_data = []
+    proc_macros_require_configured_paths = False
     transitive_noncrates = []
 
     direct_build_infos = []
@@ -266,11 +269,25 @@ def collect_deps(
             if not is_proc_macro:
                 transitive_crates.append(dep_info.transitive_crates)
 
+            # Follow the same edges as the data files that the macro opens.
+            dep_requires_configured_runtime = getattr(dep_info, "requires_configured_runtime", False)
             if is_proc_macro:
+                # This macro runs here. Macros used to build it ran earlier.
+                if dep_requires_configured_runtime:
+                    proc_macros_require_configured_paths = True
+
                 # This crate's data and its non-macro dependencies' data are proc macro data.
                 transitive_proc_macro_data.append(crate_info.data)
                 transitive_proc_macro_data.append(dep_info.transitive_data)
             else:
+                # A library can be linked into a macro or re-export a macro.
+                # We cannot tell private uses from re-exports, so downstream
+                # compilations may lose mapping even without expanding it.
+                if dep_requires_configured_runtime:
+                    requires_configured_runtime = True
+                if getattr(dep_info, "proc_macros_require_configured_paths", False):
+                    proc_macros_require_configured_paths = True
+
                 # This crate's proc macro dependencies' data are proc macro data.
                 transitive_proc_macro_data.append(dep_info.transitive_proc_macro_data)
 
@@ -326,6 +343,8 @@ def collect_deps(
 
     return (
         rust_common.dep_info(
+            requires_configured_runtime = requires_configured_runtime,
+            proc_macros_require_configured_paths = proc_macros_require_configured_paths,
             direct_crates = depset(
                 direct_deps,
                 transitive = [extra_named_deps] if extra_named_deps else [],
@@ -2270,10 +2289,13 @@ def rustc_compile(
         elif attr.experimental_use_cc_common_link == -1:
             experimental_use_cc_common_link = rust_toolchain._experimental_use_cc_common_link
 
+    # Bazel cannot remap a filename already embedded in compiled Rust code.
+    embeds_paths = "no-rust-path-mapping" in getattr(attr, "tags", [])
     dep_info, build_info, linkstamps = collect_deps(
         deps = deps,
         proc_macro_deps = proc_macro_deps,
         aliases = crate_info.aliases,
+        requires_configured_runtime = embeds_paths,
         extra_named_deps = extra_named_deps,
         collect_linkstamps = crate_info.type in ("bin", "cdylib", "proc-macro") and not experimental_use_cc_common_link,
     )
@@ -2652,6 +2674,8 @@ def rustc_compile(
         # and paths inside user or build-script files cannot be rebound here.
         locations = None
         if (allow_path_mapping and
+            not embeds_paths and
+            not dep_info.proc_macros_require_configured_paths and
             args.flags_support_path_mapping and
             not skip_expanding_rustc_env and
             not build_env_files and
