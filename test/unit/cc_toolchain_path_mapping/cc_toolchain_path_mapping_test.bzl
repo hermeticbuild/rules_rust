@@ -10,7 +10,7 @@ load("//rust:defs.bzl", "rust_binary")
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:rustc.bzl", "get_linker_and_args")
-load("//test/unit:common.bzl", "assert_argv_contains")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_not")
 
 def _cc_toolchain_config_impl(ctx):
     linker = ctx.actions.declare_file(ctx.label.name + "/linker")
@@ -38,10 +38,15 @@ def _cc_toolchain_config_impl(ctx):
                 )],
                 env_sets = [env_set(
                     actions = [ACTION_NAMES.cpp_link_executable],
-                    env_entries = [env_entry(
-                        key = "LIB",
-                        value = "%{path:" + script.dirname + "}",
-                    )],
+                    env_entries = [
+                        env_entry(key = "LIB", value = "%{path:" + script.dirname + "}"),
+                        env_entry(key = "SEARCH_PATHS", value = "absent:%{path:" + script.dirname + "}"),
+                        env_entry(key = "OVERRIDE", value = "bazel-out/literal"),
+                        env_entry(key = "USER_PATH", value = "%{path:" + script.dirname + "}"),
+                    ],
+                ), env_set(
+                    actions = [ACTION_NAMES.c_compile],
+                    env_entries = [env_entry(key = "SDKROOT", value = "%{path:" + script.dirname + "}")],
                 )],
             ), feature(
                 name = "direct_msvc",
@@ -128,8 +133,22 @@ def _cc_toolchain_path_mapping_test_impl(ctx):
     assert_argv_contains(env, action, "--codegen=linker=" + _expected_path(linker, ctx.attr.strip))
     script_path = _expected_path(script, ctx.attr.strip)
     assert_argv_contains(env, action, "--codegen=link-arg=-Wl,-T," + script_path)
-    assert_argv_contains(env, action, "--codegen=link-arg=-LIBPATH:" + script_path.rsplit("/", 1)[0])
+    script_dir = script_path.rsplit("/", 1)[0]
+    assert_argv_contains(env, action, "--codegen=link-arg=-LIBPATH:" + script_dir)
     assert_argv_contains(env, action, "--codegen=link-arg=-Wl,--as-needed")
+    assert_argv_contains(env, action, "--env-file")
+    for key, value in {
+        "LIB": script_dir,
+        "SEARCH_PATHS": "absent:" + script_dir,
+        "SDKROOT": script_dir,
+    }.items():
+        asserts.false(env, key in action.env, key)
+        assert_argv_contains(env, action, key + "=" + value)
+
+    # A user override still owns the key when both sources agree.
+    asserts.equals(env, "bazel-out/literal", action.env.get("OVERRIDE"))
+    asserts.equals(env, "user", action.env.get("USER_PATH"))
+    assert_argv_contains_not(env, action, "USER_PATH=" + script_dir)
     return analysistest.end(env)
 
 _cc_toolchain_path_mapping_test = analysistest.make(
@@ -213,6 +232,10 @@ def cc_toolchain_path_mapping_test_suite(name):
     rust_binary(
         name = "binary",
         srcs = ["main.rs"],
+        rustc_env = {
+            "OVERRIDE": "bazel-out/literal",
+            "USER_PATH": "user",
+        },
         tags = ["manual", "nobuild"],
     )
     _subject(
@@ -227,10 +250,10 @@ def cc_toolchain_path_mapping_test_suite(name):
     )
     _cc_toolchain_path_mapping_test(
         name = "cc_toolchain_path_mapping_test",
-        # strip = select({
-        #     ":strip_output_paths": True,
-        #     "//conditions:default": False,
-        # }),
+        strip = select({
+            ":strip_output_paths": True,
+            "//conditions:default": False,
+        }),
         target_under_test = ":subject",
     )
     _direct_msvc_linker_args_test(

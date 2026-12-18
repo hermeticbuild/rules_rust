@@ -45,6 +45,17 @@ or a build with the [workspace status fix](https://github.com/bazelbuild/bazel/p
 backported, such as patched 9.3.3. Otherwise Bazel can mistake the status
 filename for a configuration directory and fail to stage the action inputs.
 
+For mapped native links, even without stamping, toolchains that supply
+generated paths through `cc_common` need the
+[tool, argument and environment fixes](https://github.com/bazelbuild/bazel/pull/30789)
+or equivalent Bazel behavior. Otherwise the linker can search
+`-Lbazel-out/<config>/bin/...` while its inputs are under `bazel-out/cfg/bin`.
+Bazel 9.4.0 includes the status fix but still needs these C++ changes.
+Toolchain authors must mark generated path operands in feature flags and
+environment variables with `%{path:...}`. Starting with `rules_cc` 0.2.19,
+`cc_args(format = ...)` marks file and directory operands automatically
+on Bazel versions that support path markers.
+
 With `--experimental_output_paths=strip`, Bazel can map paths when compiling
 Rust libraries. Libraries with generated or staged crate roots keep distinct
 crate identities across configurations, which can limit cache reuse.

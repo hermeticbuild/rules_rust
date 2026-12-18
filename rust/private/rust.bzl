@@ -253,7 +253,7 @@ def _rust_library_common(ctx, crate_type):
         ctx = ctx,
         attr = ctx.attr,
         toolchain = toolchain,
-        allow_path_mapping = crate_type in ("lib", "rlib"),
+        allow_path_mapping = crate_type in ("lib", "rlib", "cdylib"),
         output_hash = output_hash,
         crate_info_dict = dict(
             name = crate_name,
@@ -324,6 +324,7 @@ def _rust_binary_impl(ctx):
         ctx = ctx,
         attr = ctx.attr,
         toolchain = toolchain,
+        allow_path_mapping = ctx.attr.crate_type == "bin",
         crate_info_dict = dict(
             name = crate_name,
             type = ctx.attr.crate_type,
