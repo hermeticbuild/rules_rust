@@ -1,3 +1,5 @@
+load("@bazel_lib//lib:expand_template.bzl", "expand_template")
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
@@ -39,4 +41,45 @@ rust_library(
 rust_test(
     name = "hello_env_crate_test",
     crate = ":hello_env_crate",
+)
+
+write_file(
+    name = "greeting_file",
+    out = "greeting.txt",
+    content = ["Howdy"],
+)
+
+# This writer embeds a configured path. Its reader must use the same layout.
+expand_template(
+    name = "greeting_env",
+    data = ["greeting.txt"],
+    substitutions = {"@PATH@": "$(execpath greeting.txt)"},
+    template = ["GREETING_FILE=${pwd}/@PATH@"],
+)
+
+rust_library(
+    name = "generated_env_path",
+    srcs = ["src/generated_env_path.rs"],
+    compile_data = ["greeting.txt"],
+    edition = "2018",
+    rustc_env_files = [":greeting_env"],
+    tags = ["no-rust-path-mapping"],
+)
+
+# Let the compiler resolve paths while keeping scalar values in the file.
+rust_library(
+    name = "direct_env_path",
+    srcs = ["src/generated_env_path.rs"],
+    compile_data = ["greeting.txt"],
+    edition = "2018",
+    rustc_env = {"GREETING_FILE": "$(execpath greeting.txt)"},
+    rustc_env_files = [":generate_rustc_env_file"],
+)
+
+build_test(
+    name = "generated_env_path_test",
+    targets = [
+        ":direct_env_path",
+        ":generated_env_path",
+    ],
 )

@@ -8,8 +8,7 @@
 //!
 //!   * **Source binaries** copied straight from runfiles
 //!     (`discover_bazel_rust_project.exe`, `flycheck.exe`) — toolchain
-//!     JSON they consume is baked at compile time via
-//!     `gen_rust_project_lib`'s `rustc_env_files` wiring.
+//!     JSON is embedded in `gen_rust_project_lib` at compile time.
 //!   * **Launcher shims** (`rust_analyzer.exe`,
 //!     `rust_analyzer_proc_macro_srv.exe`, `rustfmt.exe`) — three
 //!     byte-identical copies of `bin/launcher.rs` that look up the
