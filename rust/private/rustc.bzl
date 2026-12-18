@@ -2756,17 +2756,19 @@ def rustc_compile(
             )
             allow_path_mapping = (
                 not apple_cdylib and
-                rust_toolchain.target_arch not in ("wasm32", "wasm64") and
                 not ambiguous_libs and
                 _link_inputs_support_mapping(ctx, linker_inputs)
             )
 
-        # Opt the full and metadata actions in together.
+        # A toolchain flag like -Clinker=$(RUST_SYSROOT)/bin/rust-lld
+        # already contains the configured sysroot as a string. Keep the
+        # tools at that path for both compilation and metadata.
         locations = None
         if (allow_path_mapping and
             not embeds_paths and
             not dep_info.proc_macros_require_configured_paths and
             args.flags_support_path_mapping and
+            not any([rust_toolchain.sysroot in flag for flag in collected_extra_flags]) and
             not skip_expanding_rustc_env and
             not lint_files and
             all([_can_defer_env(key, env[key], stamp) for key in link_env_sources])):
