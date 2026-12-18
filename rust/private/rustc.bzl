@@ -2943,6 +2943,19 @@ def rustc_compile(
         )
 
     if crate_info_dict != None:
+        # rustc loads the macro in each consuming action. Collect its runtime
+        # libraries once here so consumers can share the macro's data depset.
+        if crate_info.type == "proc-macro":
+            crate_info_dict["data"] = depset(
+                [
+                    lib.dynamic_library
+                    for linker_input in dep_info.transitive_noncrates.to_list()
+                    for lib in linker_input.libraries
+                    if _is_dylib(lib) and lib.dynamic_library
+                ],
+                transitive = [crate_info.data],
+            )
+
         # Persist only rustc-specific env; the merged `env` above also carries
         # ctx.configuration.default_shell_env, which must not leak through
         # CrateInfo -- it would otherwise clobber cc_toolchain link_env in
@@ -3611,8 +3624,9 @@ def _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, ou
     if toolchain.target_os == "windows" or toolchain.target_os == "fuchsia":
         return depset([])
 
+    # RPATHs need the staged runtime library, not a separate link-time interface.
     dylibs = [
-        get_preferred_artifact(lib, use_pic)
+        lib.dynamic_library or get_preferred_artifact(lib, use_pic)
         for linker_input in dep_info.transitive_noncrates.to_list()
         for lib in linker_input.libraries
         if _is_dylib(lib)
