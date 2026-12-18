@@ -105,6 +105,7 @@ reader's inputs.
         "compile_data": "Depset[File]: Compile data that should remain available to transitive dependents.",
         "dep_env": "Optional[File]: extra build script environment variables to be set to direct dependencies.",
         "directive_path_roots": "Optional tuple of generated directory Files referenced by index in `rustc_env`, `dep_env` and `link_search_paths`. Omit or use an empty tuple for files without indexed paths.",
+        "directive_paths_are_portable": "Optional bool. Set to True if `link_search_paths` and `dep_env` can be used in either path layout, including paths forwarded from dependencies. Omit to keep downstream search path consumers configured.",
         "flags": "Optional[File]: file containing additional flags to pass to rustc",
         "link_search_paths": "Optional[File]: file containing search paths to pass to rustc and linker",
         "linker_flags": "Optional[File]: file containing flags to pass to the linker invoked by rustc or cc_common.link",
