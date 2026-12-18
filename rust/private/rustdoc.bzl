@@ -17,7 +17,7 @@
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("//rust/private:common.bzl", "rust_common")
 load("//rust/private:providers.bzl", "LintsInfo")
-load("//rust/private:rustc.bzl", "bind_cargo_search_paths", "collect_deps", "collect_inputs", "construct_arguments", "get_cc_toolchain_runtime_libs")
+load("//rust/private:rustc.bzl", "bind_cargo_paths", "collect_deps", "collect_inputs", "construct_arguments", "get_cc_toolchain_runtime_libs")
 load("//rust/private:rustdoc_toolchain.bzl", "find_rustdoc")
 load(
     "//rust/private:utils.bzl",
@@ -75,7 +75,8 @@ def rustdoc_compile_action(
         lints_info = None,
         output = None,
         rustdoc_flags = None,
-        is_test = False):
+        is_test = False,
+        test_outputs = []):
     """Create a struct of information needed for a `rustdoc` compile action based on crate passed to the rustdoc rule.
 
     Args:
@@ -88,6 +89,7 @@ def rustdoc_compile_action(
         output (File, optional): An optional output a `rustdoc` action is intended to produce.
         rustdoc_flags (Args, optional): An `Args` object of `rustdoc` specific flags.
         is_test (bool, optional): If True, the action will be configured for `rust_doc_test` targets
+        test_outputs (list, optional): Outputs of the doctest runner.
 
     Returns:
         struct: A struct of some `ctx.actions.run` arguments.
@@ -167,6 +169,7 @@ def rustdoc_compile_action(
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
+        build_info = build_info,
         emit = [],
         remap_path_prefix = None,
         add_flags_for_binary = True,
@@ -178,7 +181,7 @@ def rustdoc_compile_action(
 
     # Create the combined inputs including HTML customization files
     all_inputs = depset([crate_info.output], transitive = [compile_inputs, depset(html_input_files), args.dsymutil_files])
-    bind_cargo_search_paths(args, all_inputs)
+    bind_cargo_paths(args, all_inputs, [output] if output else test_outputs, [rust_toolchain.process_wrapper, rustdoc_toolchain.rustdoc])
 
     return struct(
         executable = rust_toolchain.process_wrapper,
