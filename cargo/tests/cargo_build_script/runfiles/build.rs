@@ -44,6 +44,8 @@ fn main() {
 
     let manifest_dir =
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR should be set");
+    let retained = std::path::Path::new(&manifest_dir).join("retained.lib");
+    println!("cargo:rustc-env=RETAINED={}", retained.display());
     let data_in_manifest = std::path::Path::new(&manifest_dir).join("data.txt");
     assert!(
         data_in_manifest.exists(),

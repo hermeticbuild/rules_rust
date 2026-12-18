@@ -20,10 +20,20 @@ write_file(
     content = ["this is data, locatable only via CARGO_MANIFEST_DIR"],
 )
 
+# The runner retains .lib files in the manifest directory for rustc.
+write_file(
+    name = "retained",
+    out = "retained.lib",
+    content = ["retained"],
+)
+
 cargo_build_script(
     name = "build_rs",
     srcs = ["build.rs"],
-    data = [":data.txt"],
+    data = [
+        ":data.txt",
+        ":retained",
+    ],
     edition = "2021",
     rustc_env = {
         "TOOL_RLOCATION": "$(rlocationpath :tool.txt)",
