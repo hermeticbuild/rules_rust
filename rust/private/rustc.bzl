@@ -935,7 +935,8 @@ def collect_inputs(
         experimental_use_cc_common_link = False,
         include_link_flags = True,
         force_link_inputs = False,
-        runtime_libs = None):
+        runtime_libs = None,
+        linker_inputs = None):
     """Gather's the inputs and required input information for a rustc action
 
     Args:
@@ -961,6 +962,7 @@ def collect_inputs(
             normally be handled as a non-linking compile action.
         runtime_libs (depset[File], optional): Runtime libraries from the C++ toolchain
             selected for `crate_info.type`.
+        linker_inputs (list, optional): Native inputs already flattened for link feature selection.
 
     Returns:
         tuple: A tuple: A tuple of the following items:
@@ -1003,7 +1005,8 @@ def collect_inputs(
     libs_from_linker_inputs = []
     ambiguous_libs = {}
     if is_linking_action:
-        linker_inputs = dep_info.transitive_noncrates.to_list()
+        if linker_inputs == None:
+            linker_inputs = dep_info.transitive_noncrates.to_list()
         ambiguous_libs = _disambiguate_libs(ctx.actions, toolchain, crate_info, linker_inputs, use_pic)
         libs_from_linker_inputs = _collect_libs_from_linker_inputs(linker_inputs, use_pic) + [
             additional_input
@@ -2386,8 +2389,9 @@ def rustc_compile(
         collect_linkstamps = crate_info.type in ("bin", "cdylib", "proc-macro") and not experimental_use_cc_common_link,
     )
     extra_unsupported_features = [RUST_LINK_CC_FEATURE]
-    linker_inputs = dep_info.transitive_noncrates.to_list() if crate_info.type in ("bin", "cdylib") else []
-    if linker_inputs:
+    is_linking_action = crate_info.type not in ("lib", "rlib")
+    linker_inputs = dep_info.transitive_noncrates.to_list() if is_linking_action else []
+    if crate_info.type in ("bin", "cdylib") and linker_inputs:
         # One or more of the transitive deps is a cc_library / cc_import
         extra_unsupported_features = []
     cc_toolchain, feature_configuration = find_cc_toolchain(
@@ -2466,6 +2470,7 @@ def rustc_compile(
         lint_files = lint_files,
         experimental_use_cc_common_link = use_cc_common_link,
         runtime_libs = runtime_libs,
+        linker_inputs = linker_inputs,
     )
 
     compile_inputs_metadata = compile_inputs
@@ -2760,7 +2765,7 @@ def rustc_compile(
 
         # Only rustc-owned native links with ordinary static dependencies.
         # Raw linker flags, dynamic rpaths and linkstamps can retain paths.
-        if allow_path_mapping and crate_info.type in ("bin", "cdylib"):
+        if allow_path_mapping and is_linking_action:
             # Apple linkers default LC_ID_DYLIB to the output path. A linked
             # consumer would look for bazel-out/cfg/... outside the sandbox.
             apple_cdylib = crate_info.type == "cdylib" and (
@@ -2772,7 +2777,6 @@ def rustc_compile(
                 rust_toolchain.target_arch not in ("wasm32", "wasm64") and
                 not linkstamp_outs and
                 not ambiguous_libs and
-                not link_std_dylib and
                 _link_inputs_support_mapping(linker_inputs)
             )
 
@@ -3082,7 +3086,7 @@ def rustc_compile(
             crate_info_dict["data"] = depset(
                 [
                     lib.dynamic_library
-                    for linker_input in dep_info.transitive_noncrates.to_list()
+                    for linker_input in linker_inputs
                     for lib in linker_input.libraries
                     if _is_dylib(lib) and lib.dynamic_library
                 ],
