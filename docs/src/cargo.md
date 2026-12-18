@@ -69,6 +69,11 @@ For `cargo::rustc-link-arg`, the runner can rebind a whole object path or a
 joined `-L<directory>` argument under `OUT_DIR` or a known generated directory.
 Paths embedded in linker-specific syntax such as `-Wl,...` cannot be rebound.
 
+For `cargo::rustc-env`, pass the absolute path to a generated directory
+in `data` as the entire value. For example, use `INCLUDE_DIR=<path>` and
+add `-I` in the consumer. A path embedded in `CFLAGS=-I<path>` can retain
+the producer's layout.
+
 Using `$(execpath …)`, `$(location …)` or their plural forms in
 `build_script_env` for an individual generated `data` file keeps the script
 on configured paths. Put executables used only by the script in `tools` so
@@ -87,10 +92,15 @@ file's parent as a native library search directory, directly or via `DEP_*`.
 Prefer a generated directory or the script's `OUT_DIR` for native archives.
 
 Custom `BuildInfo` producers can opt in to mapping by setting
-`directive_paths_are_portable = True`. Only do so when all emitted environment
-and flag files resolve paths in the reader's layout. Omitting the field keeps
-consumers of inherited searches and matching `dep_env` files configured,
-including build scripts that only forward a `DEP_*` value.
+`directive_paths_are_portable = True`. Only do so when all emitted files
+resolve paths in the reader's layout, including `rustc_env`, compiler and
+linker flags, search paths and dependency metadata. For instance, emit
+`HEADER=${pwd}/${out_dir}/config.h` in `rustc_env` and supply the matching
+`out_dir`. Omitting the field keeps Rust compiler actions that read these
+files configured. Build scripts reading a matching `dep_env` also keep
+configured paths, even when they only forward a `DEP_*` value.
+
+User `rustc_env_files` are separate and still keep a compiler configured.
 
 ## Toolchain
 
