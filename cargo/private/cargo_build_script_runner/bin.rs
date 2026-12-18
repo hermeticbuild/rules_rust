@@ -22,7 +22,9 @@ use std::path::Path;
 use std::process::Command;
 
 use cargo_build_script_runner::cargo_manifest_dir::{remove_symlink, symlink, RunfilesMaker};
-use cargo_build_script_runner::{BuildScriptOutput, CompileAndLinkFlags, SUPPRESS_WARNINGS_ENV};
+use cargo_build_script_runner::{
+    cargo_roots, BuildScriptOutput, CompileAndLinkFlags, SUPPRESS_WARNINGS_ENV,
+};
 
 fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, String> {
     fn push_variable(
@@ -63,6 +65,35 @@ fn parse_env_file(contents: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn run_buildrs() -> Result<(), String> {
+    let Args {
+        progname,
+        crate_links,
+        out_dir,
+        env_file,
+        compile_flags_file,
+        link_flags_file,
+        link_search_paths_file,
+        encode_directive_paths,
+        cdylib_link_flags_file,
+        bin_link_flags_file,
+        output_dep_env_path,
+        stdout_path,
+        stderr_path,
+        input_dep_env_paths,
+        cargo_file_roots,
+        cargo_roots,
+        build_script_env,
+        target_rustc_flags,
+        cargo_manifest_maker,
+        allow_build_script_to_detect_nonhermetic_paths,
+    } = Args::parse();
+
+    // Both the initial rustc query and build.rs need the paths Bazel staged.
+    for binding in build_script_env {
+        let (key, value) = binding.split_once('=').ok_or("--env requires NAME=VALUE")?;
+        env::set_var(key, value);
+    }
+
     // We use exec_root.join rather than std::fs::canonicalize, to avoid resolving symlinks, as
     // some execution strategies and remote execution environments may use symlinks in ways which
     // canonicalizing them may break them, e.g. by having input files be symlinks into a /cas
@@ -73,25 +104,6 @@ fn run_buildrs() -> Result<(), String> {
     let rustc_env = env::var("RUSTC").expect("RUSTC was not set");
     let manifest_dir = exec_root.join(manifest_dir_env);
     let rustc = exec_root.join(&rustc_env);
-    let Args {
-        progname,
-        crate_links,
-        out_dir,
-        env_file,
-        compile_flags_file,
-        link_flags_file,
-        link_search_paths_file,
-        directive_path_roots,
-        cdylib_link_flags_file,
-        bin_link_flags_file,
-        output_dep_env_path,
-        stdout_path,
-        stderr_path,
-        input_dep_env_paths,
-        target_rustc_flags,
-        cargo_manifest_maker,
-        allow_build_script_to_detect_nonhermetic_paths,
-    } = Args::parse();
 
     cargo_manifest_maker.create_runfiles_dir().unwrap();
 
@@ -153,11 +165,19 @@ fn run_buildrs() -> Result<(), String> {
     // `CARGO_MANIFEST_DIR`.
     set_script_runfiles_env(&script_path, &mut command);
 
-    for dep_env_path in input_dep_env_paths.iter() {
+    let file_roots = cargo_roots::file_roots(&cargo_file_roots)?;
+    let roots = cargo_roots::bindings(&cargo_roots)?;
+    for (dep_env_path, owners) in &input_dep_env_paths {
         let contents = read_to_string(dep_env_path)
             .map_err(|_| "error: Dependency environment file unreadable".to_owned())?;
-        for (key, value) in parse_env_file(&contents)? {
-            command.env(key, value.replace("${pwd}", &exec_root.to_string_lossy()));
+        let ids = file_roots.get(dep_env_path.as_str());
+        for (key, mut value) in parse_env_file(&contents)? {
+            if let Some(ids) = ids {
+                cargo_roots::resolve_env(dep_env_path, &mut value, ids.as_deref(), &roots)?;
+            }
+            let value = BuildScriptOutput::resolve_dep_env_value(&value, &exec_root, owners)
+                .map_err(|err| format!("{err} for {dep_env_path}"))?;
+            command.env(key, value);
         }
     }
 
@@ -232,6 +252,19 @@ fn run_buildrs() -> Result<(), String> {
         }
     }
 
+    // A relayed path must match exactly what we passed to the script,
+    // including the fallback for a directory it never opened. IDs follow
+    // the producer's directive_path_roots tuple, independent of argv order.
+    let mut directive_path_roots = Vec::new();
+    if encode_directive_paths {
+        for id in 0..roots.len() {
+            let (_, dir) = roots
+                .get(&id)
+                .ok_or_else(|| format!("unbound Cargo directory {id}"))?;
+            directive_path_roots.push(*dir);
+        }
+    }
+
     write(
         &env_file,
         BuildScriptOutput::outputs_to_env(
@@ -249,6 +282,8 @@ fn run_buildrs() -> Result<(), String> {
             &buildrs_outputs,
             &crate_links,
             &exec_root.to_string_lossy(),
+            &out_dir_abs.to_string_lossy(),
+            &directive_path_roots,
         )
         .as_bytes(),
     )
@@ -439,13 +474,16 @@ struct Args {
     compile_flags_file: String,
     link_flags_file: String,
     link_search_paths_file: String,
-    directive_path_roots: Vec<String>,
+    encode_directive_paths: bool,
     cdylib_link_flags_file: String,
     bin_link_flags_file: String,
     output_dep_env_path: String,
     stdout_path: Option<String>,
     stderr_path: Option<String>,
-    input_dep_env_paths: Vec<String>,
+    input_dep_env_paths: Vec<(String, Vec<String>)>,
+    cargo_file_roots: Vec<String>,
+    cargo_roots: Vec<String>,
+    build_script_env: Vec<String>,
     target_rustc_flags: Vec<String>,
     cargo_manifest_maker: RunfilesMaker,
     allow_build_script_to_detect_nonhermetic_paths: bool,
@@ -466,7 +504,7 @@ impl Args {
             Err("Argument `link_flags_file` not provided".to_owned());
         let mut link_search_paths_file: Result<String, String> =
             Err("Argument `link_search_paths_file` not provided".to_owned());
-        let mut directive_path_roots = Vec::new();
+        let mut encode_directive_paths = false;
         let mut cdylib_link_flags_file: Result<String, String> =
             Err("Argument `cdylib_link_flags_file` not provided".to_owned());
         let mut bin_link_flags_file: Result<String, String> =
@@ -476,12 +514,16 @@ impl Args {
         let mut stdout_path = None;
         let mut stderr_path = None;
         let mut input_dep_env_paths = Vec::new();
+        let mut cargo_file_roots = Vec::new();
+        let mut cargo_roots = Vec::new();
+        let mut build_script_env = Vec::new();
         let mut target_rustc_flags = Vec::new();
         let mut cargo_manifest_maker: Result<RunfilesMaker, String> =
             Err("Argument `cargo_manifest_args` not provided".to_owned());
         let mut allow_build_script_to_detect_nonhermetic_paths = false;
 
-        for mut arg in env::args().skip(1) {
+        let mut args = env::args().skip(1);
+        while let Some(mut arg) = args.next() {
             if arg.starts_with("--script=") {
                 progname = Ok(arg.split_off("--script=".len()));
             } else if arg.starts_with("--links=") {
@@ -496,8 +538,8 @@ impl Args {
                 link_flags_file = Ok(arg.split_off("--link_flags=".len()));
             } else if arg.starts_with("--link_search_paths=") {
                 link_search_paths_file = Ok(arg.split_off("--link_search_paths=".len()));
-            } else if arg.starts_with("--directive_path_root=") {
-                directive_path_roots.push(arg.split_off("--directive_path_root=".len()));
+            } else if arg == "--encode_directive_paths" {
+                encode_directive_paths = true;
             } else if arg.starts_with("--cdylib_link_flags=") {
                 cdylib_link_flags_file = Ok(arg.split_off("--cdylib_link_flags=".len()));
             } else if arg.starts_with("--bin_link_flags=") {
@@ -509,7 +551,20 @@ impl Args {
             } else if arg.starts_with("--stderr=") {
                 stderr_path = Some(arg.split_off("--stderr=".len()));
             } else if arg.starts_with("--input_dep_env_path=") {
-                input_dep_env_paths.push(arg.split_off("--input_dep_env_path=".len()));
+                input_dep_env_paths
+                    .push((arg.split_off("--input_dep_env_path=".len()), Vec::new()));
+            } else if arg.starts_with("--input_dep_env_out_dir=") {
+                let (_, owners) = input_dep_env_paths
+                    .last_mut()
+                    .expect("--input_dep_env_out_dir requires --input_dep_env_path");
+                owners.push(arg.split_off("--input_dep_env_out_dir=".len()));
+            } else if arg == "--cargo-file-roots" {
+                cargo_file_roots.push(args.next().expect("--cargo-file-roots requires FILE IDS"));
+                cargo_file_roots.push(args.next().expect("--cargo-file-roots requires FILE IDS"));
+            } else if arg == "--cargo-root" {
+                cargo_roots.push(args.next().expect("--cargo-root requires KIND:ID:PATH"));
+            } else if arg.starts_with("--env=") {
+                build_script_env.push(arg.split_off("--env=".len()));
             } else if arg.starts_with("--target_rustc_flag=") {
                 target_rustc_flags.push(arg.split_off("--target_rustc_flag=".len()));
             } else if arg.starts_with("--cargo_manifest_args=") {
@@ -529,13 +584,16 @@ impl Args {
             compile_flags_file: compile_flags_file.unwrap(),
             link_flags_file: link_flags_file.unwrap(),
             link_search_paths_file: link_search_paths_file.unwrap(),
-            directive_path_roots,
+            encode_directive_paths,
             cdylib_link_flags_file: cdylib_link_flags_file.unwrap(),
             bin_link_flags_file: bin_link_flags_file.unwrap(),
             output_dep_env_path: output_dep_env_path.unwrap(),
             stdout_path,
             stderr_path,
             input_dep_env_paths,
+            cargo_file_roots,
+            cargo_roots,
+            build_script_env,
             target_rustc_flags,
             cargo_manifest_maker: cargo_manifest_maker.unwrap(),
             allow_build_script_to_detect_nonhermetic_paths,
@@ -610,6 +668,26 @@ mod test {
     use super::*;
     use std::fs::{create_dir_all, write};
     use std::path::PathBuf;
+
+    #[test]
+    fn dep_env_prefers_exact_inputs_and_keeps_colliding_absences_distinct() {
+        let mut bindings = [
+            "default:0:cfg/tree",
+            "missing:0:host/tree",
+            "input:0:cfg/tree",
+            "missing:1:other/tree",
+            "default:1:cfg/tree",
+            "default:2:cfg/dir:x y",
+        ]
+        .map(str::to_owned);
+        for _ in 0..2 {
+            let roots = cargo_roots::bindings(&bindings).unwrap();
+            assert_eq!(roots[&0].1, "cfg/tree");
+            assert_eq!(roots[&1].1, "other/tree");
+            assert_eq!(roots[&2].1, "cfg/dir:x y");
+            bindings.reverse();
+        }
+    }
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

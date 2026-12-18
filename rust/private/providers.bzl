@@ -81,14 +81,16 @@ CrateGroupInfo = provider(
 BuildInfo = provider(
     doc = """Build settings for a Rust crate.
 
-In flag files, write paths under the producing script's output directory as
+In flag files and `dep_env`, write paths under the producing script's output directory as
 `${pwd}/${out_dir}/relative/path` and supply the directory as `out_dir`. A file
 using this token must have one owner. Bazel can map the directory for the
-compiler but cannot rewrite a configured path embedded in the file.
+reader but cannot rewrite a configured path embedded in the file. In `dep_env`,
+only values starting with this directory token are expanded. The same file
+must be supplied as `DepInfo.dep_env` and `BuildInfo.dep_env`.
 
 With path mapping, a script can reference generated directories from data
 or incoming dependency metadata by index. Use this at the start of a
-`rustc_env` value (e.g. `Z_HEADER=${pwd}/${cargo_data:0}/include/header.h`)
+`rustc_env` or `dep_env` value (e.g. `DEP_Z_INCLUDE=${pwd}/${cargo_data:0}/include`)
 or in `link_search_paths` (e.g. `-Lnative=${pwd}/${cargo_data:0}/lib`).
 The index is local to this BuildInfo. Preserve `directive_path_roots` in order
 when forwarding those files. Listing a directory here does not add it to the
@@ -100,7 +102,7 @@ reader's inputs.
         "cdylib_link_flags": "Optional[File]: file of `-Clink-arg`s to pass to rustc only when the crate is built as a cdylib (`cargo::rustc-cdylib-link-arg`); propagated transitively to cdylibs.",
         "compile_data": "Depset[File]: Compile data that should remain available to transitive dependents.",
         "dep_env": "Optional[File]: extra build script environment variables to be set to direct dependencies.",
-        "directive_path_roots": "Optional tuple of generated directory Files referenced by index in `rustc_env` and `link_search_paths`. Omit or use an empty tuple for files without indexed paths.",
+        "directive_path_roots": "Optional tuple of generated directory Files referenced by index in `rustc_env`, `dep_env` and `link_search_paths`. Omit or use an empty tuple for files without indexed paths.",
         "flags": "Optional[File]: file containing additional flags to pass to rustc",
         "link_search_paths": "Optional[File]: file containing search paths to pass to rustc and linker",
         "linker_flags": "Optional[File]: file containing flags to pass to the linker invoked by rustc or cc_common.link",
