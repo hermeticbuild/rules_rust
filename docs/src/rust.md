@@ -32,6 +32,27 @@ directly to the crate types Cargo produces.
   `rust_library`/`rust_binary` (via `crate = ...`) to run its inline `#[test]`s,
   or compile a standalone test binary from its own `srcs`.
 
+### Procedural macros that embed generated paths
+
+With Bazel path mapping, a generated file can have different paths when a
+procedural macro is compiled and when it runs inside another crate's compiler.
+For example, a helper might use `file!()` in generated code and the macro might
+later read a sibling file. Prefer embedding the contents with `include_str!`
+or resolving the path during expansion.
+
+If the code cannot be changed, add `tags = ["no-rust-path-mapping"]` to the
+macro or helper **that embeds the path**. The file must still be a declared
+input at expansion time, for example through the helper's `data`.
+
+The tag preserves configured paths for that crate and for crates that may
+expand the macro. A library can re-export a macro, so even downstream crates
+that never use it may lose cache sharing across configurations. Do not force
+`supports-path-mapping` on these actions.
+
+Custom rules that reconstruct `rust_common.dep_info` must preserve the optional
+`requires_configured_runtime` and `proc_macros_require_configured_paths` fields
+for this opt-out to reach consumers.
+
 ## Additional rules
 
 Non-core rules that ship in the same ruleset:
