@@ -65,10 +65,13 @@ downstream crate can need configured paths. The script could advertise the
 file's parent as a native library search directory, directly or via `DEP_*`.
 Prefer a generated directory or the script's `OUT_DIR` for native archives.
 
-Custom `BuildInfo` producers can opt in to mapping inherited searches by
-setting `directive_paths_are_portable = True`. Only do so if paths in both
-`link_search_paths` and `dep_env` resolve in the reader's layout. If omitted,
-consumers of the search file keep configured paths.
+Custom `BuildInfo` producers can opt in to mapping by setting
+`directive_paths_are_portable = True`. Only do so when all emitted files
+resolve paths in the reader's layout, including `rustc_env`, compiler and
+linker flags, search paths and dependency metadata. For instance, emit
+`HEADER=${pwd}/${out_dir}/config.h` in `rustc_env` and supply the matching
+`out_dir`. Omitting the field keeps consumers of these files configured.
+User `rustc_env_files` are separate and still keep a compiler configured.
 
 ## Toolchain
 

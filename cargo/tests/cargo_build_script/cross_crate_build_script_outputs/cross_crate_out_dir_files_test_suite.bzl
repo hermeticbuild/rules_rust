@@ -31,19 +31,21 @@ def _transitive_out_dir_subst_test_impl(ctx):
 
 _transitive_out_dir_subst_test = analysistest.make(_transitive_out_dir_subst_test_impl)
 
-def _inherited_search_test_impl(ctx):
+def _mapped_arg_file_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
     actions = [a for a in tut.actions if a.mnemonic in ("Rustc", "RustcMetadata")]
     asserts.true(env, "Rustc" in [a.mnemonic for a in actions])
-    expected = "bazel-out/cfg/bin/" + ctx.label.package + "/lib_build_script.linksearchpaths"
+    expected = "bazel-out/cfg/bin/" + ctx.label.package + "/" + ctx.attr.arg_file
     for action in actions:
-        # A crate with no script of its own can map its dependency's search file.
-        asserts.equals(env, expected, action.argv[action.argv.index("--arg-file") + 1], action.mnemonic)
+        argv = action.argv
+        files = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--arg-file"]
+        asserts.true(env, expected in files, "{} expected {} in {}".format(action.mnemonic, expected, files))
     return analysistest.end(env)
 
-_inherited_search_test = analysistest.make(
-    _inherited_search_test_impl,
+_mapped_arg_file_test = analysistest.make(
+    _mapped_arg_file_test_impl,
+    attrs = {"arg_file": attr.string(mandatory = True)},
     config_settings = {
         "//command_line_option:experimental_output_paths": "strip",
         str(Label("//rust/settings:pipelined_compilation")): True,
@@ -76,8 +78,9 @@ def cross_crate_out_dir_files_test_suite(name):
         deps = [":lib"],
     )
 
-    _inherited_search_test(
+    _mapped_arg_file_test(
         name = "inherited_search_test",
+        arg_file = "lib_build_script.linksearchpaths",
         target_under_test = ":inherited_search",
     )
 
@@ -147,7 +150,7 @@ def cross_crate_out_dir_files_test_suite(name):
 
     rust_library(
         name = "data_flags",
-        srcs = ["lib.rs"],
+        srcs = ["data_flags.rs"],
         deps = [":data_flags_build_script"],
         tags = ["manual"],
     )
@@ -155,6 +158,12 @@ def cross_crate_out_dir_files_test_suite(name):
     build_test(
         name = "data_flags_test",
         targets = [":data_flags"],
+    )
+
+    _mapped_arg_file_test(
+        name = "direct_flags_test",
+        arg_file = "data_flags_build_script.flags",
+        target_under_test = ":data_flags",
     )
 
     # Only the archive is a declared input. Its parent directory reaches
@@ -218,6 +227,7 @@ def cross_crate_out_dir_files_test_suite(name):
         tests = [
             ":data_flags_test",
             ":data_link_test",
+            ":direct_flags_test",
             ":file_link_test",
             ":inherited_archive_test",
             ":inherited_search_test",
