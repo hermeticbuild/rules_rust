@@ -752,17 +752,10 @@ def _cargo_build_script_impl(ctx):
     args.add(bin_link_flags, format = "--bin_link_flags=%s")
     args.add(dep_env_out, format = "--dep_env_out=%s")
 
-    # A configured writer can feed a mapped reader and vice versa. Select
-    # the record format for this configuration even if the writer falls back.
-    # Keep configured variants with the same short path in distinct slots.
     build_script_data = depset(transitive = script_data)
-    directive_path_roots = ()
+    roots = {}
     if ctx.attr.encode_directive_paths and build_script_data:
-        directive_path_roots = tuple(sorted(
-            [f for f in build_script_data.to_list() if f.is_directory and not f.is_source],
-            key = lambda f: (f.short_path, f.path),
-        ))
-        args.add_all(directive_path_roots, format_each = "--directive_path_root=%s", expand_directories = False)
+        roots = {f: None for f in build_script_data.to_list() if f.is_directory and not f.is_source}
 
     if ctx.attr.allow_build_script_to_detect_nonhermetic_paths:
         args.add("--allow_build_script_to_detect_nonhermetic_paths")
@@ -791,7 +784,22 @@ def _cargo_build_script_impl(ctx):
             args.add(dep_env_file, format = "--input_dep_env_path=%s")
             build_script_inputs.append(dep_env_file)
             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
-                build_script_inputs.append(dep_build_info.out_dir)
+                if dep_build_info.out_dir:
+                    build_script_inputs.append(dep_build_info.out_dir)
+
+                # A script can forward a path from DEP_* without opening it.
+                # Preserve the exact owner's directories for downstream compilers.
+                # Do not stage a directory just because it could be forwarded.
+                if ctx.attr.encode_directive_paths and getattr(dep_build_info, "dep_env", None) == dep_env_file:
+                    if dep_build_info.out_dir:
+                        roots[dep_build_info.out_dir] = None
+                    for root in getattr(dep_build_info, "directive_path_roots", ()):
+                        roots[root] = None
+
+    # A configured script can feed a mapped compiler. Preserve configured
+    # variants with equal short paths in distinct slots.
+    directive_path_roots = tuple(sorted(roots, key = lambda f: (f.short_path, f.path)))
+    args.add_all(directive_path_roots, format_each = "--directive_path_root=%s", expand_directories = False)
 
     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
         build_script_inputs.append(dep_build_info.out_dir)
@@ -943,7 +951,7 @@ cargo_build_script = rule(
             default = True,
         ),
         "encode_directive_paths": attr.bool(
-            doc = "Encode references to generated data directories in Cargo link search paths.",
+            doc = "Encode generated directory references in Cargo link searches and rustc-env.",
         ),
         "link_deps": attr.label_list(
             doc = dedent("""\
