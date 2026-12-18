@@ -3002,17 +3002,27 @@ def rustc_compile(
         )
 
     if crate_info_dict != None:
-        if crate_info.type == "proc-macro" and any([
-            _dylib_requires_configured_paths(lib, ctx.bin_dir)
-            for linker_input in linker_inputs
-            for lib in linker_input.libraries
-            if _is_dylib(lib)
-        ]):
+        # rustc loads the macro in each consuming action. Collect its runtime
+        # libraries once here so consumers can share the macro's data depset.
+        if crate_info.type == "proc-macro":
+            runtimes = []
+            requires_configured_runtime = False
+            for linker_input in linker_inputs:
+                for lib in linker_input.libraries:
+                    if not _is_dylib(lib):
+                        continue
+                    if lib.dynamic_library:
+                        runtimes.append(lib.dynamic_library)
+                    if _dylib_requires_configured_paths(lib, ctx.bin_dir):
+                        requires_configured_runtime = True
+            crate_info_dict["data"] = depset(runtimes, transitive = [crate_info.data])
+
             # The loader reads paths embedded by the macro's linker. Its
             # consumers must stage the libraries at those same paths.
-            dep_info_dict = structs.to_dict(dep_info)
-            dep_info_dict["requires_configured_runtime"] = True
-            dep_info = rust_common.dep_info(**dep_info_dict)
+            if requires_configured_runtime:
+                dep_info_dict = structs.to_dict(dep_info)
+                dep_info_dict["requires_configured_runtime"] = True
+                dep_info = rust_common.dep_info(**dep_info_dict)
 
         # Persist only rustc-specific env; the merged `env` above also carries
         # ctx.configuration.default_shell_env, which must not leak through
@@ -3694,8 +3704,9 @@ def _compute_rpaths(toolchain, output_dir, dep_info, use_pic, link_std_dylib, ou
     if toolchain.target_os == "windows" or toolchain.target_os == "fuchsia":
         return depset([])
 
+    # RPATHs need the staged runtime library, not a separate link-time interface.
     dylibs = [
-        get_preferred_artifact(lib, use_pic)
+        lib.dynamic_library or get_preferred_artifact(lib, use_pic)
         for linker_input in dep_info.transitive_noncrates.to_list()
         for lib in linker_input.libraries
         if _is_dylib(lib)
