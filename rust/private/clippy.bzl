@@ -34,7 +34,7 @@ load(
 )
 load(
     "//rust/private:rustc.bzl",
-    "bind_cargo_search_paths",
+    "bind_cargo_paths",
     "collect_deps",
     "collect_inputs",
     "construct_arguments",
@@ -228,6 +228,7 @@ def rust_clippy_action(
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
+        build_info = build_info,
         emit = ["metadata"],
         skip_expanding_rustc_env = True,
         use_json_output = bool(clippy_diagnostics_file),
@@ -277,12 +278,14 @@ def rust_clippy_action(
         fail("The clippy config file must be named one of: {}".format(valid_config_file_names))
     env["CLIPPY_CONF_DIR"] = "${{pwd}}/{}".format(config.dirname)
     compile_inputs = depset([config], transitive = [compile_inputs])
-    bind_cargo_search_paths(args, compile_inputs)
+    if clippy_diagnostics_file:
+        outputs.append(clippy_diagnostics_file)
+    bind_cargo_paths(args, compile_inputs, outputs, [rust_toolchain.process_wrapper, clippy_toolchain.clippy_driver])
 
     ctx.actions.run(
         executable = rust_toolchain.process_wrapper,
         inputs = compile_inputs,
-        outputs = outputs + [x for x in [clippy_diagnostics_file] if x],
+        outputs = outputs,
         env = env,
         tools = [clippy_toolchain.clippy_driver],
         arguments = args.all,

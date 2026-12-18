@@ -138,11 +138,17 @@ rust_test(
     deps = [":read_dep_dir"],
 )
 
+# Map the compiler alone under strip. The script forwards a header from
+# set_out_dir's OUT_DIR, which the compiler sees through that library.
 rust_test(
     name = "build_read_out_dir",
     srcs = ["read_out_dir.rs"],
     edition = "2018",
-    deps = [":read_out_dir"],
+    tags = ["supports-path-mapping"],
+    deps = [
+        ":read_out_dir",
+        ":set_out_dir",
+    ],
 )
 
 create_dep_dir(
