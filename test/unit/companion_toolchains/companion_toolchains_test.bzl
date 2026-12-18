@@ -14,6 +14,7 @@ load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:clippy_toolchain.bzl", "clippy_toolchain")
 load("//rust:defs.bzl", "rust_clippy_aspect", "rust_common", "rust_doc", "rust_library")
 load("//rust:rustdoc_toolchain.bzl", "rustdoc_toolchain")
+load("//test/unit:common.bzl", "get_bin_dir_from_action")
 load(":sysroot_test.bzl", "symlinked_distribution_toolchains")
 
 _RUSTDOC = ["rustdoc", "rustdoc.exe"]
@@ -113,6 +114,12 @@ rustdoc_uses_rustdoc_toolchain_test = analysistest.make(
     _rustdoc_uses_rustdoc_toolchain_test_impl,
 )
 
+def _runner_path(action, path):
+    # The input File keeps its configuration even when argv is mapped.
+    if get_bin_dir_from_action(action) == "bazel-out/cfg/bin" and path.startswith("bazel-out/"):
+        return "bazel-out/cfg/bin/" + path.partition("/bin/")[2]
+    return path
+
 def _build_script_uses_rust_sysroot_test_impl(ctx):
     """A build script runs against the `rust_toolchain` sysroot alone and gets no `RUSTDOC`."""
     env = analysistest.begin(ctx)
@@ -123,14 +130,13 @@ def _build_script_uses_rust_sysroot_test_impl(ctx):
     if sysroot == None:
         return analysistest.end(env)
 
-    asserts.true(env, "RUSTC" in action.env, "build script should get RUSTC")
-    if "RUSTC" in action.env:
-        asserts.true(
-            env,
-            action.env["RUSTC"].startswith(sysroot + "/bin/"),
-            "RUSTC should name the `rustc` of the build script's sysroot {}, got {}".format(sysroot, action.env["RUSTC"]),
-        )
-    asserts.false(env, "RUSTDOC" in action.env, "build script should not get RUSTDOC, got {}".format(action.env.get("RUSTDOC")))
+    sysroot = _runner_path(action, sysroot)
+    for key in ["RUSTC", "RUSTDOC", "CARGO_MANIFEST_DIR", "CARGO_ENCODED_RUSTFLAGS"]:
+        asserts.false(env, key in action.env, "{} should not be frozen in the action environment".format(key))
+    asserts.true(env, any([arg.startswith("--env=RUSTC=" + sysroot + "/bin/") for arg in action.argv]))
+    asserts.false(env, any([arg.startswith("--env=RUSTDOC=") for arg in action.argv]))
+    asserts.true(env, any([arg.startswith("--env=CARGO_MANIFEST_DIR=") for arg in action.argv]))
+    asserts.true(env, any([arg.startswith("--env=CARGO_ENCODED_RUSTFLAGS=--sysroot=${pwd}/" + sysroot + "\\x1f") for arg in action.argv]))
     return analysistest.end(env)
 
 build_script_uses_rust_sysroot_test = analysistest.make(
@@ -372,9 +378,8 @@ def _build_script_embedded_rustdoc_test_impl(ctx):
     env = analysistest.begin(ctx)
     target = analysistest.target_under_test(env)
     action = _find_action(target.actions, "CargoBuildScriptRun")
-    rustdoc = action.env.get("RUSTDOC")
-    inputs = ["${pwd}/" + f.path for f in action.inputs.to_list() if f.basename in _RUSTDOC]
-    asserts.true(env, rustdoc in inputs, "RUSTDOC should name a declared rustdoc input, got {}".format(rustdoc))
+    inputs = ["--env=RUSTDOC=${pwd}/" + _runner_path(action, f.path) for f in action.inputs.to_list() if f.basename in _RUSTDOC]
+    asserts.true(env, any([arg in inputs for arg in action.argv]), "RUSTDOC should name a declared rustdoc input")
     _assert_no_inputs_named(env, action, _CLIPPY)
     return analysistest.end(env)
 
