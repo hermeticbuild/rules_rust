@@ -30,6 +30,8 @@ def _link_args_test_impl(ctx):
     assert_action_mnemonic(env, action, "Rustc")
 
     for suffix in ctx.attr.expect_arg_files:
+        if ctx.attr.expect_mapped:
+            suffix = "bazel-out/cfg/bin/" + ctx.label.package + "/" + suffix
         asserts.true(env, _has_arg_file(action.argv, suffix), "expected --arg-file ending with '{}'".format(suffix))
     for suffix in ctx.attr.unexpected_arg_files:
         asserts.false(env, _has_arg_file(action.argv, suffix), "unexpected --arg-file ending with '{}'".format(suffix))
@@ -44,8 +46,10 @@ _link_args_test = analysistest.make(
     attrs = {
         "bin_name": attr.string(),
         "expect_arg_files": attr.string_list(),
+        "expect_mapped": attr.bool(),
         "unexpected_arg_files": attr.string_list(),
     },
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
 )
 
 def cdylib_bin_link_args_test_suite(name):
@@ -119,6 +123,11 @@ def cdylib_bin_link_args_test_suite(name):
             "direct_build_script.cdyliblinkflags",
             "transitive_build_script.cdyliblinkflags",
         ],
+        # Apple cdylibs retain their configured install name.
+        expect_mapped = select({
+            "@platforms//os:linux": True,
+            "//conditions:default": False,
+        }),
         unexpected_arg_files = ["direct_build_script.binlinkflags"],
     )
 
@@ -129,6 +138,7 @@ def cdylib_bin_link_args_test_suite(name):
         target_under_test = ":bin",
         bin_name = "my-bin",
         expect_arg_files = ["direct_build_script.binlinkflags"],
+        expect_mapped = True,
         unexpected_arg_files = [
             "direct_build_script.cdyliblinkflags",
             "transitive_build_script.cdyliblinkflags",
