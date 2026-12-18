@@ -45,6 +45,12 @@ with the [workspace status fix](https://github.com/bazelbuild/bazel/pull/33156)
 or a build with equivalent behavior. Otherwise Bazel can mistake the status
 filename for a configuration directory and fail to stage the action inputs.
 
+For mapped native links, even without stamping, toolchains that supply
+generated paths through `cc_common` need the
+[tool, argument and environment fixes](https://github.com/bazelbuild/bazel/pull/30789)
+or equivalent Bazel behavior. Otherwise the linker can search
+`-Lbazel-out/<config>/bin/...` while its inputs are under `bazel-out/cfg/bin`.
+
 With `--experimental_output_paths=strip`, Bazel can map paths when compiling
 Rust libraries. Libraries with generated or staged crate roots keep distinct
 crate identities across configurations, which can limit cache reuse.

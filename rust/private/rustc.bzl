@@ -437,7 +437,7 @@ def get_linker_and_args(ctx, crate_type, toolchain, cc_toolchain, feature_config
         _get_linker_path(linker_config),
         linker_config.is_direct_driver,
         _get_linker_args(linker_config),
-        _get_linker_env(linker_config),
+        _get_cc_env(linker_config),
     )
 
 _LinkerConfigInfo = provider(fields = [
@@ -517,14 +517,27 @@ def _get_linker_path(linker_config):
         action_name = linker_config.action_name,
     )
 
-def _get_linker_env(linker_config):
-    if linker_config.variables == None:
+def _get_cc_env(config):
+    if config.variables == None:
         return {}
     return cc_common.get_environment_variables(
-        feature_configuration = linker_config.feature_configuration,
-        action_name = linker_config.action_name,
-        variables = linker_config.variables,
+        feature_configuration = config.feature_configuration,
+        action_name = config.action_name,
+        variables = config.variables,
     )
+
+def _link_env_assignments(sources):
+    # Expand once per C++ action, with the compiler action's path mapper.
+    by_action = {}
+    assignments = []
+    for key, source in sources:
+        if type(source) == "File":
+            assignments.append(key + "=${pwd}/" + source.path)
+        else:
+            if source.action_name not in by_action:
+                by_action[source.action_name] = _get_cc_env(source)
+            assignments.append(key + "=" + by_action[source.action_name][key])
+    return assignments
 
 def _msvc_linker_args_from_cc(link_args):
     """Accommodate clang-cl forwarding when Rust selects a direct MSVC linker.
@@ -635,7 +648,7 @@ def _get_linker_args(linker_config):
                     filtered_args.append(processed_arg)
             link_args = filtered_args
 
-    link_env = _get_linker_env(linker_config)
+    link_env = _get_cc_env(linker_config)
     if "LIB" in link_env:
         # Needed to ensure that link.exe will use msvcrt.lib from the cc_toolchain,
         # and not a non-hermetic system version.
@@ -652,7 +665,7 @@ def _get_linker_args(linker_config):
 
 _EMPTY_MACOS_SDKROOT = Label("//rust/private:empty_macos_sdkroot")
 
-def _apple_sdkroot(ctx, attr):
+def _apple_sdkroot(attr):
     macos_sdkroot = getattr(attr, "macos_sdkroot", None)
     if macos_sdkroot == None or macos_sdkroot.label == _EMPTY_MACOS_SDKROOT:
         return None
@@ -661,7 +674,7 @@ def _apple_sdkroot(ctx, attr):
     if len(files) != 1:
         fail("macos_sdkroot must provide exactly one file")
 
-    return "${{pwd}}/{}".format(files[0].path)
+    return files[0]
 
 # The environment variables rustc reads the Apple deployment target from,
 # keyed by the OS names clang accepts in a `-target` triple and in
@@ -1178,6 +1191,11 @@ def _has_stable_stamp(value):
 #
 # An absent stable key still triggers the fallback because analysis cannot
 # inspect the workspace status file.
+def _can_defer_env(key, value, stamp):
+    if "\n" in key or "\n" in value or value.endswith(("\\", "\r")):
+        return False
+    return not (stamp and _has_stable_stamp(value))
+
 def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
     """Return generated location tokens by key, or None to keep configured paths."""
     locations = {}
@@ -1195,10 +1213,7 @@ def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
         # Source paths need no mapping. A later setting may also have won.
         if not location_expansion.matches_generated_value(tokens, env.get(key)):
             continue
-        expanded = env[key]
-        if "\n" in key or "\n" in expanded or expanded.endswith(("\\", "\r")):
-            return None
-        if stamp and _has_stable_stamp(expanded):
+        if not _can_defer_env(key, env[key], stamp):
             return None
         locations[key] = tokens
     return locations
@@ -1341,6 +1356,7 @@ def construct_arguments(
                 - cargo_roots (dict): Cargo directory Files still requiring an input check
                 - cargo_env_roots (tuple): Directories the Cargo environment may reference
                 - dsymutil_files (depset[File]): Inputs for dsymutil, if added to PATH.
+                - link_env_sources (dict): C++ action or SDK File supplying each generated linker environment value.
                 - rustc_path (Args): Arguments for invoking rustc via the process wrapper
                 - rustc_flags (Args): Rust flags for the Rust compiler
                 - all (list): A list of all `Args` objects in the order listed above.
@@ -1653,6 +1669,8 @@ def construct_arguments(
         rustc_flags.add(toolchain.dlltool, format = "--codegen=dlltool=%s")
 
     dsymutil_files = depset()
+    link_env_sources = {}
+    env_before_overrides = None
 
     # Link!
     if ("link" in emit and crate_info.type not in ["rlib", "lib"]) or add_flags_for_binary:
@@ -1706,15 +1724,9 @@ def construct_arguments(
             )
 
             ld_is_direct_driver = linker_config.is_direct_driver
-            link_env = _get_linker_env(linker_config)
+            link_env = _get_cc_env(linker_config)
             env.update(link_env)
-
-            # Only expand C++ linker arguments during analysis when the target
-            # or an explicit --linkopt selects an Apple deployment target.
-            if toolchain.target_os in _APPLE_DEPLOYMENT_TARGET_ENV or apple_deployment_target_env(get_cc_user_link_flags(ctx)):
-                for key, value in apple_deployment_target_env(_get_linker_args(linker_config)).items():
-                    if key not in ctx.configuration.default_shell_env:
-                        env[key] = value
+            link_env_sources = {key: linker_config for key in link_env}
 
             # XcodeLocalEnvProvider adds SDKROOT when APPLE_SDK_PLATFORM is set.
             if "APPLE_SDK_PLATFORM" not in link_env:
@@ -1724,15 +1736,32 @@ def construct_arguments(
                         feature_configuration = feature_configuration,
                         cc_toolchain = cc_toolchain,
                     )
-                    compile_env = cc_common.get_environment_variables(
+                    compile_config = struct(
                         feature_configuration = feature_configuration,
                         action_name = ACTION_NAMES.c_compile,
                         variables = compile_variables,
                     )
-                    cc_sdkroot = compile_env.get("SDKROOT")
-                sdkroot = cc_sdkroot or _apple_sdkroot(ctx, attr)
-                if sdkroot != None:
-                    env["SDKROOT"] = sdkroot
+                    cc_sdkroot = _get_cc_env(compile_config).get("SDKROOT")
+                    if cc_sdkroot:
+                        env["SDKROOT"] = cc_sdkroot
+                        link_env_sources["SDKROOT"] = compile_config
+                if not cc_sdkroot:
+                    sdkroot = _apple_sdkroot(attr)
+                    if sdkroot:
+                        env["SDKROOT"] = "${pwd}/" + sdkroot.path
+                        link_env_sources["SDKROOT"] = sdkroot
+
+            # Keep later assignments separate. Even a byte-identical override
+            # must prevent the C++ getter from supplying the value at execution.
+            env_before_overrides = env
+            env = {}
+
+            # Only expand C++ linker arguments during analysis when the target
+            # or an explicit --linkopt selects an Apple deployment target.
+            if toolchain.target_os in _APPLE_DEPLOYMENT_TARGET_ENV or apple_deployment_target_env(get_cc_user_link_flags(ctx)):
+                for key, value in apple_deployment_target_env(_get_linker_args(linker_config)).items():
+                    if key not in ctx.configuration.default_shell_env:
+                        env[key] = value
 
             rustc_flags.add_all(
                 [linker_config],
@@ -1880,6 +1909,20 @@ def construct_arguments(
     if hasattr(ctx.attr, "_extra_exec_rustc_env") and is_exec_configuration(ctx):
         env.update(ctx.attr._extra_exec_rustc_env[ExtraExecRustcEnvInfo].extra_exec_rustc_env)
 
+    # Needed for bzlmod-aware runfiles resolution.
+    env["REPOSITORY_NAME"] = ctx.label.workspace_name
+
+    if env_before_overrides != None:
+        # Scalars and source paths can stay in the action environment.
+        # Only the owning getter or File can supply a mapped spelling.
+        output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+        link_env_sources = {
+            key: source
+            for key, source in link_env_sources.items()
+            if key not in env and (not source.is_source if type(source) == "File" else output_root in env_before_overrides[key].replace("\\", "/"))
+        }
+        env = env_before_overrides | env
+
     if toolchain._bootstrapping and remap_path_prefix != None:
         # -Zremap-cwd-prefix is unstable. Respect explicit RUSTC_BOOTSTRAP values;
         # otherwise limit the opt-in to this bootstrap crate.
@@ -1964,9 +2007,6 @@ def construct_arguments(
     else:
         rustc_flags.add_all(expand_list_element_locations(ctx, authored_rustc_flags, data_paths, {}), map_each = map_flag)
 
-    # Needed for bzlmod-aware runfiles resolution.
-    env["REPOSITORY_NAME"] = ctx.label.workspace_name
-
     # Create a struct which keeps the arguments separate so each may be tuned or
     # replaced where necessary. `Args` objects cannot be merged with one
     # another, so a caller-supplied `rust_flags` `Args` lives on the
@@ -1985,6 +2025,7 @@ def construct_arguments(
         cargo_roots = cargo_roots,
         cargo_env_roots = cargo_env_roots,
         dsymutil_files = dsymutil_files,
+        link_env_sources = link_env_sources,
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
         extra_rustc_flags = rust_flags_args,
@@ -2317,7 +2358,8 @@ def rustc_compile(
         collect_linkstamps = crate_info.type in ("bin", "cdylib", "proc-macro") and not experimental_use_cc_common_link,
     )
     extra_unsupported_features = [RUST_LINK_CC_FEATURE]
-    if crate_info.type in ["bin", "cdylib"] and dep_info.transitive_noncrates.to_list():
+    linker_inputs = dep_info.transitive_noncrates.to_list() if crate_info.type in ("bin", "cdylib") else []
+    if linker_inputs:
         # One or more of the transitive deps is a cc_library / cc_import
         extra_unsupported_features = []
     cc_toolchain, feature_configuration = find_cc_toolchain(
@@ -2577,8 +2619,9 @@ def rustc_compile(
         # toolchains (where -Zno-codegen works without bootstrap) and when the
         # user manages RUSTC_BOOTSTRAP or -Zallow-features themselves (escape
         # hatch).
-        env["RUSTC_BOOTSTRAP"] = "1"
+        extra_env = {"RUSTC_BOOTSTRAP": "1"} | extra_env
     env.update(extra_env)
+    link_env_sources = {key: source for key, source in args.link_env_sources.items() if key not in extra_env}
 
     process_wrapper = rust_toolchain.process_wrapper
     if not process_wrapper:
@@ -2687,8 +2730,25 @@ def rustc_compile(
             expand_directories = False,
         )
 
-        # Opt the full and hollow rlibs in together. Pre-expanded environments
-        # and paths inside user or build-script files cannot be rebound here.
+        # Only rustc-owned native links with ordinary static dependencies.
+        # Raw linker flags, dynamic rpaths and linkstamps can retain paths.
+        if allow_path_mapping and crate_info.type in ("bin", "cdylib"):
+            # Apple linkers default LC_ID_DYLIB to the output path. A linked
+            # consumer would look for bazel-out/cfg/... outside the sandbox.
+            apple_cdylib = crate_info.type == "cdylib" and (
+                rust_toolchain.target_os == "darwin" or rust_toolchain.target_os in _APPLE_DEPLOYMENT_TARGET_ENV
+            )
+            allow_path_mapping = (
+                not use_cc_common_link and
+                not apple_cdylib and
+                rust_toolchain.target_arch not in ("wasm32", "wasm64") and
+                not linkstamp_outs and
+                not ambiguous_libs and
+                not link_std_dylib and
+                not build_info and
+                _link_inputs_support_mapping(linker_inputs)
+            )
+
         locations = None
         if (allow_path_mapping and
             not embeds_paths and
@@ -2697,17 +2757,22 @@ def rustc_compile(
             not has_generated_rustc_flags(collected_extra_flags, rust_toolchain) and
             not skip_expanding_rustc_env and
             not build_env_files and
-            not build_flags_files):
+            not build_flags_files and
+            all([_can_defer_env(key, env[key], stamp) for key in link_env_sources])):
             locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
         execution_requirements = {"supports-path-mapping": ""} if locations != None else {}
 
         # The stamp resolver and public CrateInfo keep their configured
         # strings. Only the compiler reads values in its own layout.
         env_args = []
-        if locations:
+        if locations != None and (locations or link_env_sources):
             values = ctx.actions.args()
             values.set_param_file_format("multiline")
             values.use_param_file("%s", use_always = True)
+            if link_env_sources:
+                values.add_all([link_env_sources.items()], map_each = _link_env_assignments)
+                for key in link_env_sources:
+                    env.pop(key)
             for key, tokens in locations.items():
                 values.add_joined([key + "="] + tokens, join_with = "", expand_directories = False)
                 env.pop(key)
@@ -3319,6 +3384,12 @@ def _get_std_and_alloc_info(ctx, toolchain, crate_info, link_std_dylib):
     if link_std_dylib:
         return info.libstd_dylib_and_allocator_ccinfo
     return info.libstd_and_allocator_ccinfo
+
+def _link_inputs_support_mapping(linker_inputs):
+    for linker_input in linker_inputs:
+        if linker_input.user_link_flags or any([_is_dylib(lib) for lib in linker_input.libraries]):
+            return False
+    return True
 
 def _is_dylib(dep):
     """Determine if the dependency represents a dynamic library.

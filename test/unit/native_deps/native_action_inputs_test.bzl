@@ -13,6 +13,7 @@ load(
 load(
     "//test/unit:common.bzl",
     "assert_action_mnemonic",
+    "assert_argv_contains",
     "assert_list_contains_adjacent_elements",
     "assert_list_contains_adjacent_elements_not",
 )
@@ -33,6 +34,13 @@ def _native_action_inputs_present_test_impl(ctx):
             inputs = inputs,
         ),
     )
+
+    if "--crate-type=cdylib" in action.argv and ctx.target_platform_has_constraint(
+        ctx.attr._macos_constraint[platform_common.ConstraintValueInfo],
+    ):
+        # The default Mach-O install name includes the compiler's output path.
+        library = tut[DefaultInfo].files.to_list()[0]
+        assert_argv_contains(env, action, "--out-dir=" + library.dirname)
 
     if "--crate-type=staticlib" in action.argv:
         archive = tut[DefaultInfo].files.to_list()[0]
