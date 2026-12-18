@@ -6,7 +6,9 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::exit;
 
-use crate::cargo_roots::{is_within_root, search_path};
+use crate::cargo_roots::{
+    self, file_bindings, reference, search_path, Bindings, FileRoots, RootKind,
+};
 use crate::flags::{FlagParseError, Flags, ParseOutcome};
 use crate::rustc;
 use crate::util::*;
@@ -124,12 +126,12 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     );
     flags.define_repeated_flag(
         "--cargo-file-roots",
-        "FILE IDS: ordered directory IDs used by this Cargo search file.",
+        "FILE IDS: ordered directory IDs used by this Cargo environment or search file.",
         &mut cargo_file_roots,
     );
     flags.define_repeated_flag(
         "--cargo-root",
-        "input:ID:PATH: a Cargo directory available to this compiler action.",
+        "KIND:ID:PATH: a Cargo directory input or fallback for this compiler action.",
         &mut cargo_roots,
     );
     flags.define_repeated_flag(
@@ -268,11 +270,22 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     }
     let volatile_stamp_mappings =
         volatile_status_file_raw.map_or_else(Vec::new, |s| read_stamp_status_to_array(s).unwrap());
-    let mut environment_file_block = env_from_files(env_file_raw.unwrap_or_default())?;
-    if let Some(path) = resolved_env_file_raw {
-        environment_file_block
-            .extend(crate::stamp_env::read_environment(&path).map_err(OptionError::Generic)?);
-    }
+    let files = cargo_file_roots.unwrap_or_default();
+    let roots = cargo_roots.unwrap_or_default();
+    let file_roots = cargo_roots::file_roots(&files).map_err(OptionError::Generic)?;
+    let bindings = cargo_roots::bindings(&roots).map_err(OptionError::Generic)?;
+    let stamped = resolved_env_file_raw
+        .as_deref()
+        .map(crate::stamp_env::read_environment)
+        .transpose()
+        .map_err(OptionError::Generic)?
+        .unwrap_or_default();
+    let mut environment_file_block = env_from_files(
+        env_file_raw.unwrap_or_default(),
+        stamped,
+        &file_roots,
+        &bindings,
+    )?;
     if let Some(out_dir) = out_dir_raw.as_deref() {
         // `OUT_DIR` is materialized here (rather than in the action's `env`
         // dict on the rules_rust side) so that the value can flow through
@@ -292,8 +305,8 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut file_arguments = args_from_file(
         arg_file_raw.unwrap_or_default(),
         &arg_file_out_dir_raw.unwrap_or_default(),
-        &cargo_file_roots.unwrap_or_default(),
-        &cargo_roots.unwrap_or_default(),
+        &file_roots,
+        &bindings,
     )?;
     if let Some(paths) = bin_arg_file_raw {
         let name = cargo_bin_name
@@ -305,7 +318,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
                 )
             })?;
         file_arguments.extend(select_binary_args(
-            args_from_file(paths, &[], &[], &[])?,
+            args_from_file(paths, &[], &FileRoots::new(), &Bindings::new())?,
             name,
         )?);
     }
@@ -417,38 +430,6 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     })
 }
 
-fn file_bindings<'a, T: PartialEq>(
-    bindings: &'a [String],
-    usage: &str,
-    parse: impl Fn(&'a str) -> Result<T, OptionError>,
-) -> Result<HashMap<&'a str, Option<T>>, OptionError> {
-    let mut files = HashMap::new();
-    for pair in bindings.chunks(2) {
-        let [path, value] = pair else {
-            return Err(OptionError::Generic(usage.into()));
-        };
-        // Shared files are fine unless a token actually needs a unique owner.
-        let value = parse(value)?;
-        files
-            .entry(path.as_str())
-            .and_modify(|owner: &mut Option<T>| {
-                if owner.as_ref() != Some(&value) {
-                    *owner = None;
-                }
-            })
-            .or_insert(Some(value));
-    }
-    Ok(files)
-}
-
-fn root_index(id: &str) -> Result<usize, OptionError> {
-    let invalid = || OptionError::Generic(format!("invalid Cargo directory index {id:?}"));
-    if id.starts_with('+') || id.len() > 1 && id.starts_with('0') {
-        return Err(invalid());
-    }
-    id.parse().map_err(|_| invalid())
-}
-
 // Only an owned search file can contain a directory reference. A valid
 // position with no matching input denotes a search that cannot succeed in
 // the sandbox. Skip it even in local builds where an undeclared archive
@@ -457,63 +438,29 @@ fn resolve_search(
     file: &str,
     arg: String,
     ids: Option<&[usize]>,
-    inputs: &HashMap<usize, &str>,
+    inputs: &Bindings<'_>,
 ) -> Result<Option<String>, OptionError> {
     let Some((prefix, path)) = search_path(&arg) else {
         return Ok(Some(arg));
     };
-    let Some(reference) = path.strip_prefix("${pwd}/${cargo_data:") else {
+    let Some((id, suffix)) = reference(file, path, ids).map_err(OptionError::Generic)? else {
         return Ok(Some(arg));
     };
-    let (index, suffix) = reference.split_once('}').ok_or_else(|| {
-        OptionError::Generic(format!("unterminated Cargo directory reference in {file}"))
-    })?;
-    if !suffix.is_empty() && !suffix.starts_with(std::path::is_separator) {
-        return Ok(Some(arg));
-    }
-    if !is_within_root(suffix) {
-        return Err(OptionError::Generic(format!(
-            "search path escapes Cargo directory in {file}"
-        )));
-    }
-    let ids = ids
-        .ok_or_else(|| OptionError::Generic(format!("conflicting Cargo directories for {file}")))?;
-    let id = ids.get(root_index(index)?).ok_or_else(|| {
-        OptionError::Generic(format!("unknown Cargo directory {index} in {file}"))
-    })?;
-    Ok(inputs
-        .get(id)
-        .map(|path| format!("{prefix}${{pwd}}/{path}{suffix}")))
+    // Only environment values can use an absent directory's fallback path.
+    Ok(match inputs.get(&id) {
+        Some((RootKind::Input, path)) => Some(format!("{prefix}${{pwd}}/{path}{suffix}")),
+        _ => None,
+    })
 }
 
 fn args_from_file(
     paths: Vec<String>,
     bindings: &[String],
-    cargo_file_roots: &[String],
-    cargo_roots: &[String],
+    file_roots: &FileRoots<'_>,
+    inputs: &Bindings<'_>,
 ) -> Result<Vec<String>, OptionError> {
-    let file_dirs = file_bindings(bindings, "--arg-file-out-dir requires FILE DIR", Ok)?;
-    let file_roots = file_bindings(
-        cargo_file_roots,
-        "--cargo-file-roots requires FILE IDS",
-        |ids| {
-            ids.split(',')
-                .map(root_index)
-                .collect::<Result<Vec<_>, _>>()
-        },
-    )?;
-    let mut inputs = HashMap::new();
-    for root in cargo_roots {
-        let (id, dir) = root
-            .strip_prefix("input:")
-            .and_then(|s| s.split_once(':'))
-            .ok_or_else(|| OptionError::Generic("--cargo-root requires input:ID:PATH".into()))?;
-        if *inputs.entry(root_index(id)?).or_insert(dir) != dir {
-            return Err(OptionError::Generic(format!(
-                "conflicting Cargo directory {id}"
-            )));
-        }
-    }
+    let file_dirs = file_bindings(bindings, "--arg-file-out-dir requires FILE DIR", Ok)
+        .map_err(OptionError::Generic)?;
 
     let mut args = vec![];
     for path in paths.iter() {
@@ -527,7 +474,7 @@ fn args_from_file(
         let roots = file_roots.get(path.as_str());
         for mut line in lines {
             if let Some(ids) = roots {
-                let Some(resolved) = resolve_search(path, line, ids.as_deref(), &inputs)? else {
+                let Some(resolved) = resolve_search(path, line, ids.as_deref(), inputs)? else {
                     continue;
                 };
                 line = resolved;
@@ -561,16 +508,36 @@ fn select_binary_args(records: Vec<String>, name: &str) -> Result<Vec<String>, O
     Ok(args)
 }
 
-pub(crate) fn env_from_files(paths: Vec<String>) -> Result<HashMap<String, String>, OptionError> {
+pub(crate) fn env_from_files(
+    paths: Vec<String>,
+    stamped: HashMap<String, String>,
+    file_roots: &FileRoots<'_>,
+    roots: &Bindings<'_>,
+) -> Result<HashMap<String, String>, OptionError> {
     let mut env_vars = HashMap::new();
-    for path in paths.into_iter() {
-        let lines = read_file_to_array(&path).map_err(OptionError::Generic)?;
+    let mut owners = HashMap::new();
+    for path in &paths {
+        let ids = file_roots.get(path.as_str());
+        let lines = read_file_to_array(path).map_err(OptionError::Generic)?;
         for line in lines.into_iter() {
             let (k, v) = line
                 .split_once('=')
                 .ok_or_else(|| OptionError::Generic("environment file invalid".to_owned()))?;
+            if let Some(ids) = ids {
+                owners.insert(k.to_owned(), (path, ids));
+            } else {
+                owners.remove(k);
+            }
             env_vars.insert(k.to_owned(), v.to_owned());
         }
+    }
+    // A stable stamp can change a suffix inside a Cargo path. Apply it
+    // before rebinding, keeping the winning file's identity for each key.
+    env_vars.extend(stamped);
+    for (key, (path, ids)) in owners {
+        let value = env_vars.get_mut(&key).unwrap();
+        cargo_roots::resolve_env(path, value, ids.as_deref(), roots)
+            .map_err(OptionError::Generic)?;
     }
     Ok(env_vars)
 }
@@ -739,8 +706,14 @@ mod test {
         std::fs::write(&second, "-Lframework=${pwd}/${cargo_data:0}").unwrap();
         let files = vec![first.clone(), second.clone()];
         let bindings = [first, "0,1".into(), second, "2,1".into()];
-        let inputs = ["input:2:second".into(), "input:1:first:x y".into()];
-        let args = args_from_file(files.clone(), &[], &bindings, &inputs).unwrap();
+        let inputs = [
+            "input:2:second".into(),
+            "input:1:first:x y".into(),
+            "missing:0:unstaged".into(),
+        ];
+        let dirs = cargo_roots::bindings(&inputs).unwrap();
+        let roots = cargo_roots::file_roots(&bindings).unwrap();
+        let args = args_from_file(files.clone(), &[], &roots, &dirs).unwrap();
         assert_eq!(
             args,
             [
@@ -751,7 +724,35 @@ mod test {
         );
         let mut conflicting = bindings.to_vec();
         conflicting.extend([files[0].clone(), "1,0".into()]);
-        assert!(args_from_file(files, &[], &conflicting, &inputs).is_err());
+        let conflicts = cargo_roots::file_roots(&conflicting).unwrap();
+        assert!(args_from_file(files, &[], &conflicts, &dirs).is_err());
+    }
+
+    #[test]
+    fn cargo_env_uses_the_winning_files_roots_after_stamping() {
+        let tmp = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
+        let cargo = tmp.join("cargo.env").display().to_string();
+        let user = tmp.join("user.env").display().to_string();
+        std::fs::write(
+            &cargo,
+            "PATH_A=${pwd}/${cargo_data:1}/{STABLE_LABEL}/a.h\nPATH_B=${pwd}/${cargo_data:0}\nPATH_C=${pwd}/${cargo_data:0}",
+        )
+        .unwrap();
+        std::fs::write(&user, "PATH_C=${pwd}/${cargo_data:0}/literal").unwrap();
+        let bindings = [cargo.clone(), "1,0".into()];
+        let inputs = ["input:0:mapped".into(), "missing:1:configured".into()];
+        let stamped =
+            HashMap::from([("PATH_A".into(), "${pwd}/${cargo_data:1}/release/a.h".into())]);
+        let vars = env_from_files(
+            vec![cargo, user],
+            stamped,
+            &cargo_roots::file_roots(&bindings).unwrap(),
+            &cargo_roots::bindings(&inputs).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(vars["PATH_A"], "${pwd}/mapped/release/a.h");
+        assert_eq!(vars["PATH_B"], "${pwd}/configured");
+        assert_eq!(vars["PATH_C"], "${pwd}/${cargo_data:0}/literal");
     }
 
     #[test]
