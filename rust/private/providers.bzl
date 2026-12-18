@@ -61,6 +61,8 @@ DepInfo = provider(
         "dep_env": "File: File with environment variables direct dependencies build scripts rely upon.",
         "direct_crates": "depset[AliasableDepInfo]",
         "link_search_path_files": "depset[File]: All transitive files containing search paths to pass to the linker",
+        "proc_macros_require_configured_paths": "Optional bool. A reachable procedural macro needs configured paths during expansion.",
+        "requires_configured_runtime": "Optional bool. Code in this crate or its linked libraries needs configured paths when loaded as a procedural macro.",
         "transitive_build_infos": "depset[BuildInfo]",
         "transitive_crate_outputs": "depset[File]: All transitive crate outputs.",
         "transitive_crates": "depset[CrateInfo]",
