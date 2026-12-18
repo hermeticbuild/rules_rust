@@ -29,6 +29,7 @@ def _cargo_dep_env_impl(ctx):
         # ${pwd}/${out_dir} against this file's directory in its own sandbox.
         build_infos.append(BuildInfo(
             dep_env = ctx.file.src,
+            directive_paths_are_portable = True,
             flags = empty_file,
             linker_flags = empty_file,
             link_search_paths = empty_file,
@@ -49,6 +50,7 @@ def _cargo_dep_env_impl(ctx):
         # so files in it can be referenced there.
         BuildInfo(
             dep_env = empty_file,
+            directive_paths_are_portable = True,
             flags = empty_file,
             linker_flags = empty_file,
             link_search_paths = empty_file,
