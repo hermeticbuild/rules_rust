@@ -893,6 +893,11 @@ _COMMON_ATTRS = {
         doc = dedent("""\
             Files containing additional environment variables to set for rustc.
 
+            With path mapping enabled, values in source and generated files must work
+            in both mapped and configured layouts. Bazel does not rewrite paths inside
+            files. Pass file paths through `rustc_env` with `$(execpath ...)` and
+            declare the files in `compile_data`.
+
             These files should  contain a single variable per line, of format
             `NAME=value`, and newlines may be included in a value by ending a
             line with a trailing back-slash (`\\\\`).
