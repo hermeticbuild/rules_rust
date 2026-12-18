@@ -2780,7 +2780,7 @@ def rustc_compile(
         # Raw linker flags, dynamic rpaths and linkstamps can retain paths.
         # Stripping can merge native search directories even when all input
         # paths are distinct. See docs/src/rust.md for the archive workaround.
-        if allow_path_mapping and crate_info.type in ("bin", "cdylib"):
+        if allow_path_mapping and is_linking_action:
             # Apple linkers default LC_ID_DYLIB to the output path. A linked
             # consumer would look for bazel-out/cfg/... outside the sandbox.
             apple_cdylib = crate_info.type == "cdylib" and (
@@ -2792,7 +2792,6 @@ def rustc_compile(
                 rust_toolchain.target_arch not in ("wasm32", "wasm64") and
                 not linkstamp_outs and
                 not ambiguous_libs and
-                not link_std_dylib and
                 _link_inputs_support_mapping(linker_inputs)
             )
 
