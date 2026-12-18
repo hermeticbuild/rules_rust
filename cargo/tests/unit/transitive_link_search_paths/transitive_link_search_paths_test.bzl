@@ -23,6 +23,9 @@ def _transitive_link_search_paths_test_impl(ctx):
 
     action = tut.actions[0]
     assert_action_mnemonic(env, action, "Rustc")
+
+    # The wrapper checks the output in rustc's potentially mapped directory.
+    out_dir = [arg.removeprefix("--out-dir=") for arg in action.argv if arg.startswith("--out-dir=")][0]
     archive = tut[DefaultInfo].files.to_list()[0]
     checked_output = archive
     if any([arg.endswith("-windows-msvc") for arg in action.argv]):
@@ -35,12 +38,12 @@ def _transitive_link_search_paths_test_impl(ctx):
         checked_output = object_files[0]
         assert_list_contains_adjacent_elements_not(env, action.argv, [
             "--check-output-for-working-dir",
-            archive.path,
+            out_dir + "/" + archive.basename,
         ])
 
     assert_list_contains_adjacent_elements(env, action.argv, [
         "--check-output-for-working-dir",
-        checked_output.path,
+        out_dir + "/" + checked_output.basename,
     ])
 
     return analysistest.end(env)
