@@ -2747,7 +2747,6 @@ def rustc_compile(
         )
 
         # Only rustc-owned native links with ordinary static dependencies.
-        # Raw linker flags, dynamic rpaths and linkstamps can retain paths.
         if allow_path_mapping and is_linking_action:
             # Apple linkers default LC_ID_DYLIB to the output path. A linked
             # consumer would look for bazel-out/cfg/... outside the sandbox.
@@ -2758,9 +2757,8 @@ def rustc_compile(
                 not use_cc_common_link and
                 not apple_cdylib and
                 rust_toolchain.target_arch not in ("wasm32", "wasm64") and
-                not linkstamp_outs and
                 not ambiguous_libs and
-                _link_inputs_support_mapping(linker_inputs)
+                _link_inputs_support_mapping(ctx, linker_inputs)
             )
 
         # Opt the full and metadata actions in together.
@@ -3398,9 +3396,15 @@ def _get_std_and_alloc_info(ctx, toolchain, crate_info, link_std_dylib):
         return info.libstd_dylib_and_allocator_ccinfo
     return info.libstd_and_allocator_ccinfo
 
-def _link_inputs_support_mapping(linker_inputs):
+def _link_inputs_support_mapping(ctx, linker_inputs):
+    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
     for linker_input in linker_inputs:
-        if linker_input.user_link_flags or any([_is_dylib(lib) for lib in linker_input.libraries]):
+        # Unlike toolchain feature flags, these strings reach rustc verbatim.
+        # A generated path can be embedded in a flag such as -Wl,-order_file,...
+        for flag in linker_input.user_link_flags:
+            if output_root in flag.replace("\\", "/"):
+                return False
+        if any([_is_dylib(lib) for lib in linker_input.libraries]):
             return False
     return True
 
@@ -4270,6 +4274,8 @@ def _add_native_link_flags(
             allow_closure = True,
         )
 
+    # The stamp embeds the configured binary name. Only the object File
+    # passed to rustc here needs to follow this action's path mapping.
     args.add_all(linkstamp_outs, format_each = "-Clink-args=%s")
 
     if cc_toolchain:
