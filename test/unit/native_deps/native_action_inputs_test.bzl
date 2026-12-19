@@ -5,6 +5,7 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load(
     "//rust:defs.bzl",
     "rust_binary",
+    "rust_dylib_library",
     "rust_library",
     "rust_proc_macro",
     "rust_shared_library",
@@ -42,8 +43,12 @@ def _native_action_inputs_present_test_impl(ctx):
         library = tut[DefaultInfo].files.to_list()[0]
         assert_argv_contains(env, action, "--out-dir=" + library.dirname)
 
+    if ctx.attr.strip:
+        assert_argv_contains(env, action, "--out-dir=bazel-out/cfg/bin/" + ctx.label.package)
+
     if "--crate-type=staticlib" in action.argv:
         archive = tut[DefaultInfo].files.to_list()[0]
+        out_dir = "bazel-out/cfg/bin/" + ctx.label.package if ctx.attr.strip else archive.dirname
         checked_output = archive
         if archive.extension == "lib":
             object_files = [
@@ -55,12 +60,12 @@ def _native_action_inputs_present_test_impl(ctx):
             checked_output = object_files[0]
             assert_list_contains_adjacent_elements_not(env, action.argv, [
                 "--check-output-for-working-dir",
-                archive.path,
+                out_dir + "/" + archive.basename,
             ])
 
         assert_list_contains_adjacent_elements(env, action.argv, [
             "--check-output-for-working-dir",
-            checked_output.path,
+            out_dir + "/" + checked_output.basename,
         ])
 
     return analysistest.end(env)
@@ -104,6 +109,7 @@ def _has_action_input(name, inputs):
 native_action_inputs_present_test = analysistest.make(
     _native_action_inputs_present_test_impl,
     attrs = {
+        "strip": attr.bool(),
         "_macos_constraint": attr.label(default = Label("@platforms//os:macos")),
         "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
     },
@@ -152,6 +158,13 @@ def _native_action_inputs_test():
         deps = [":bar"],
     )
 
+    rust_dylib_library(
+        name = "foo_rust_dylib",
+        srcs = ["foo.rs"],
+        edition = "2018",
+        deps = [":bar"],
+    )
+
     # buildifier: disable=native-cc
     cc_library(
         name = "bar",
@@ -173,15 +186,19 @@ def _native_action_inputs_test():
         target_under_test = ":foo_dylib",
     )
 
-    native_action_inputs_present_test(
-        name = "native_action_inputs_static_test",
-        target_under_test = ":foo_static",
+    native.config_setting(
+        name = "strip_output_paths",
+        values = {"experimental_output_paths": "strip"},
     )
-
-    native_action_inputs_present_test(
-        name = "native_action_inputs_proc_macro_test",
-        target_under_test = ":foo_proc_macro",
-    )
+    for kind in ["static", "proc_macro", "rust_dylib"]:
+        native_action_inputs_present_test(
+            name = "native_action_inputs_{}_test".format(kind),
+            strip = select({
+                ":strip_output_paths": True,
+                "//conditions:default": False,
+            }),
+            target_under_test = ":foo_" + kind,
+        )
 
 def native_action_inputs_test_suite(name):
     """Entry-point macro called from the BUILD file.
@@ -199,5 +216,6 @@ def native_action_inputs_test_suite(name):
             ":native_action_inputs_dylib_test",
             ":native_action_inputs_static_test",
             ":native_action_inputs_proc_macro_test",
+            ":native_action_inputs_rust_dylib_test",
         ],
     )

@@ -253,7 +253,7 @@ def _rust_library_common(ctx, crate_type):
         ctx = ctx,
         attr = ctx.attr,
         toolchain = toolchain,
-        allow_path_mapping = crate_type in ("lib", "rlib", "cdylib"),
+        allow_path_mapping = True,
         output_hash = output_hash,
         crate_info_dict = dict(
             name = crate_name,
