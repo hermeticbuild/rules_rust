@@ -1388,7 +1388,16 @@ def construct_arguments(
     # Wrapper args first
     process_wrapper_flags = ctx.actions.args()
 
+    # Source env files such as rules_rs Cargo metadata must be independent of
+    # the output layout. Only the script can vouch for its own env file and
+    # binary link arguments. Other generated files can contain configured paths.
+    script_env = build_info.rustc_env if build_info else None
+    portable_script = getattr(build_info, "directive_paths_are_portable", False)
+    flags_support_path_mapping = not (script_env or bin_link_flags) or portable_script
     for build_env_file in build_env_files:
+        # A second reference to the same File uses the same script bindings.
+        if not build_env_file.is_source and build_env_file != script_env:
+            flags_support_path_mapping = False
         process_wrapper_flags.add("--env-file", build_env_file)
 
     process_wrapper_flags.add_all(build_flags_files, before_each = "--arg-file")
@@ -1465,20 +1474,10 @@ def construct_arguments(
     cargo_env_roots = ()
     if bin_link_flags and getattr(build_info, "directive_path_roots", ()):
         _add_cargo_file_roots(process_wrapper_flags, cargo_roots, bin_link_flags, build_info.directive_path_roots)
-    if build_info and build_info.rustc_env:
+    if script_env:
         cargo_env_roots = getattr(build_info, "directive_path_roots", ())
         if cargo_env_roots:
-            _add_cargo_file_roots(process_wrapper_flags, cargo_roots, build_info.rustc_env, cargo_env_roots)
-
-    # collect_inputs appends the script's env file after any rustc_env_files.
-    # Only the script file has a portability guarantee. An earlier user file
-    # can still supply keys that the script did not override.
-    # Binary-scoped link arguments also come directly from this script,
-    # separately from the shared flag files checked below.
-    flags_support_path_mapping = not (build_env_files or bin_link_flags) or (
-        getattr(build_info, "directive_paths_are_portable", False) and
-        (not build_env_files or build_env_files == [build_info.rustc_env])
-    )
+            _add_cargo_file_roots(process_wrapper_flags, cargo_roots, script_env, cargo_env_roots)
 
     # Only link searches and cdylib arguments cross crate boundaries. Resolve
     # their ${out_dir} against the producing script before merging the flags.

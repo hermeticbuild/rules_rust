@@ -154,6 +154,9 @@ def cross_crate_out_dir_files_test_suite(name):
         name = "data_flags",
         srcs = ["data_flags.rs"],
         deps = [":data_flags_build_script"],
+        # Like rules_rs, supply source metadata alongside the script's env.
+        # The script's ARCHIVE must still win when data_flags.rs opens it.
+        rustc_env_files = ["data_flags.env"],
         tags = ["manual"],
     )
 

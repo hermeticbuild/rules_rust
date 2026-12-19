@@ -71,7 +71,11 @@ resolve paths in the reader's layout, including `rustc_env`, compiler and
 linker flags, search paths and dependency metadata. For instance, emit
 `HEADER=${pwd}/${out_dir}/config.h` in `rustc_env` and supply the matching
 `out_dir`. Omitting the field keeps consumers of these files configured.
-User `rustc_env_files` are separate and still keep a compiler configured.
+
+Source files in `rustc_env_files`, including Cargo package metadata written
+by repository rules, must contain values that work in either layout. Bazel
+doesn't rewrite paths inside these files. Files produced by build actions
+in `rustc_env_files` keep the compiler configured.
 
 ## Toolchain
 
