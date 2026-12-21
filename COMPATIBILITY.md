@@ -95,6 +95,27 @@ If Prost generates `leaf`, set `tags = ["no-rust-path-mapping"]` on the
 `proto_library` that owns its source. The aspect reads tags there, so
 tagging `rust_prost_library` has no effect.
 
+With `--experimental_output_paths=strip`, protobuf decides whether to map
+Prost generation. Older protobuf versions keep configured paths for this
+action. Rust compilation can still use mapped paths without a protobuf
+upgrade.
+
+Prost generation now uses protobuf's standard `GenProto` mnemonic.
+This replaces `ProstGenProto` even with mapping off.
+Check strategies, execution modifiers and dashboards that match either
+name, since `GenProto` covers other languages too. To find just the Prost
+action, use `bazel aquery 'outputs(".*[.]prost_package_info$", deps(//pkg:my_rust_proto))'`.
+
+If you supply `rules_rust` as a separate module, point `rules_rs` at it
+so the Prost aspect and its wrapper come from the same repository.
+Older wrappers cannot read `--dep_package_info` even with mapping off.
+The default `use_repo` setup needs no changes.
+
+```bzl
+rules_rust_ext = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+override_repo(rules_rust_ext, rules_rust = "rules_rust")
+```
+
 Path mapping does not support `$(BINDIR)` or `$(GENDIR)` in `rustc_flags` or
 `rustc_env`. Use `$(execpath :target)` or `$(location :target)` to refer to
 a declared input.
