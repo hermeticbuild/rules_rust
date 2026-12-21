@@ -1,1 +1,1 @@
-int get_one();
+extern "C" int get_one();

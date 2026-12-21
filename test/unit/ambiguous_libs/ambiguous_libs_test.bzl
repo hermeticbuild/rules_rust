@@ -1,58 +1,38 @@
 """Unittests for ambiguous native dependencies."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//cargo:defs.bzl", "cargo_build_script")
 load(
     "//rust:defs.bzl",
     "rust_binary",
-    "rust_common",
     "rust_library",
     "rust_proc_macro",
     "rust_shared_library",
     "rust_static_library",
 )
 
-def _get_crate_info(target):
-    return target[rust_common.crate_info] if rust_common.crate_info in target else target[rust_common.test_crate_info].crate
-
 def _ambiguous_deps_test_impl(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
     rustc_action = [action for action in tut.actions if action.mnemonic == "Rustc"][0]
 
-    # We depend on two C++ libraries named "native_dep", which we need to pass to the command line
-    # in the form of "-lstatic=native-dep-{hash} "-lstatic=native-dep-{hash}.pic.
-    link_args = [arg for arg in rustc_action.argv if arg.startswith("-lstatic=native_dep-")]
-    asserts.equals(env, 2, len(link_args))
-    asserts.false(env, link_args[0] == link_args[1])
-
-    for_shared_library = _get_crate_info(tut).type in ("dylib", "cdylib", "proc-macro")
-    extension = _get_pic_suffix(ctx, for_shared_library)
-
-    asserts.true(env, link_args[0].endswith(extension))
-    asserts.true(env, link_args[1].endswith(extension))
+    # Toolchains can provide PIC objects in an ordinary .a. Preserve the
+    # spelling of the selected archive, independent of its configuration.
+    inputs = [f.basename for f in rustc_action.inputs.to_list()]
+    extension = ".pic" if "libnative_dep.pic.a" in inputs else ""
+    asserts.equals(
+        env,
+        ["-lstatic=native_dep-rules_rust-0" + extension, "-lstatic=native_dep-rules_rust-1" + extension],
+        [arg for arg in rustc_action.argv if arg.startswith("-lstatic=native_dep-")],
+    )
 
     return analysistest.end(env)
 
-def _get_pic_suffix(ctx, for_shared_library):
-    if ctx.target_platform_has_constraint(
-        ctx.attr._windows_constraint[platform_common.ConstraintValueInfo],
-    ) or ctx.target_platform_has_constraint(
-        ctx.attr._macos_constraint[platform_common.ConstraintValueInfo],
-    ):
-        return ""
-    else:
-        compilation_mode = ctx.var["COMPILATION_MODE"]
-        return ".pic" if compilation_mode == "opt" and for_shared_library else ""
-
-ambiguous_deps_test = analysistest.make(
-    _ambiguous_deps_test_impl,
-    attrs = {
-        "_macos_constraint": attr.label(default = Label("@platforms//os:macos")),
-        "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
-    },
-)
+ambiguous_deps_test = analysistest.make(_ambiguous_deps_test_impl)
 
 def _native_dep_configurations_transition_impl(_settings, _attr):
     return [
@@ -80,6 +60,61 @@ _native_dep_configurations = rule(
 )
 
 def _create_test_targets():
+    # Reserve the first candidate name with a real archive.
+    cc_library(
+        name = "native_dep-rules_rust-0",
+        srcs = ["third.c"],
+    )
+
+    rust_binary(
+        name = "native/tool",
+        srcs = ["link.rs"],
+        edition = "2018",
+        deps = [
+            ":rlib_with_ambiguous_deps",
+            ":native_dep-rules_rust-0",
+        ],
+    )
+
+    # Exercise rust_binary's path mapping eligibility in the tested link.
+    native_test(
+        name = "link_ambiguous_libs_test",
+        src = ":native/tool",
+    )
+
+    # Select just one archive even when cc_library builds both PIC and non-PIC.
+    native.filegroup(
+        name = "third_archive",
+        srcs = [":native_dep-rules_rust-0"],
+        output_group = "archive",
+    )
+
+    # Cargo's numbered archive is invisible to the CcInfo reservation pass.
+    cargo_build_script(
+        name = "numbered_archive",
+        srcs = ["build.rs"],
+        build_script_env = {"ARCHIVE": "$(execpath :third_archive)"},
+        data = [":third_archive"],
+        edition = "2018",
+    )
+
+    # Both tools share a basename. Only native/tool skips alias 0, so alias 1
+    # must refer to a different archive for each tool.
+    rust_binary(
+        name = "cargo/tool",
+        srcs = ["link.rs"],
+        edition = "2018",
+        deps = [
+            ":numbered_archive",
+            ":rlib_with_ambiguous_deps",
+        ],
+    )
+
+    native_test(
+        name = "link_numbered_archive_test",
+        src = ":cargo/tool",
+    )
+
     rust_library(
         name = "rlib_with_ambiguous_deps",
         srcs = ["foo.rs"],
@@ -168,5 +203,7 @@ def ambiguous_libs_test_suite(name):
             ":staticlib_with_ambiguous_deps_test",
             ":proc_macro_with_ambiguous_deps_test",
             ":cdylib_with_ambiguous_deps_test",
+            ":link_ambiguous_libs_test",
+            ":link_numbered_archive_test",
         ],
     )
