@@ -10,7 +10,7 @@ load("//rust:defs.bzl", "rust_binary")
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:rustc.bzl", "get_linker_and_args")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_not")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_not", "assert_argv_contains_prefix")
 
 def _cc_toolchain_config_impl(ctx):
     linker = ctx.actions.declare_file(ctx.label.name + "/linker")
@@ -176,6 +176,40 @@ _cc_toolchain_path_mapping_test = analysistest.make(
     },
 )
 
+# Compile the real wrapper with the same linker in both cases. Only the
+# generated_linker_inputs feature supplies a generated path in LIB.
+_BOOTSTRAP_SETTINGS = {
+    "//command_line_option:experimental_output_paths": "strip",
+    "//command_line_option:extra_toolchains": [str(Label(":cc_toolchain"))],
+    str(Label("//rust/settings:experimental_use_cc_common_link")): False,
+    str(Label("//rust/settings:toolchain_linker_preference")): "cc",
+}
+
+def _bootstrap_path_mapping_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    [action] = [a for a in analysistest.target_actions(env) if a.mnemonic == "Rustc"]
+    assert_argv_contains_prefix(env, action, "--out-dir=bazel-out/cfg/bin/")
+    assert_argv_contains_prefix(env, action, "--extern=tinyjson=bazel-out/cfg/bin/")
+    return analysistest.end(env)
+
+_bootstrap_path_mapping_test = analysistest.make(
+    _bootstrap_path_mapping_test_impl,
+    config_settings = _BOOTSTRAP_SETTINGS | {"//command_line_option:features": ["-generated_linker_inputs"]},
+)
+
+def _bootstrap_link_env_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    [action] = [a for a in analysistest.target_actions(env) if a.mnemonic == "Rustc"]
+    output = analysistest.target_under_test(env)[DefaultInfo].files_to_run.executable
+    asserts.true(env, action.env["LIB"].startswith(output.root.path + "/"))
+    assert_argv_contains(env, action, "--out-dir=" + output.dirname)
+    return analysistest.end(env)
+
+_bootstrap_link_env_test = analysistest.make(
+    _bootstrap_link_env_test_impl,
+    config_settings = _BOOTSTRAP_SETTINGS,
+)
+
 def _direct_msvc_linker_args_test_impl(ctx):
     env = analysistest.begin(ctx)
     cc_toolchain = analysistest.target_under_test(env)[platform_common.ToolchainInfo].cc
@@ -273,6 +307,14 @@ def cc_toolchain_path_mapping_test_suite(name):
         }),
         target_under_test = ":subject",
     )
+    _bootstrap_path_mapping_test(
+        name = "bootstrap_path_mapping_test",
+        target_under_test = "//util/process_wrapper:process_wrapper",
+    )
+    _bootstrap_link_env_test(
+        name = "bootstrap_link_env_test",
+        target_under_test = "//util/process_wrapper:process_wrapper",
+    )
     _direct_msvc_linker_args_test(
         name = "direct_msvc_linker_args_test",
         target_under_test = "cc_toolchain_impl",
@@ -283,5 +325,11 @@ def cc_toolchain_path_mapping_test_suite(name):
     )
     native.test_suite(
         name = name,
-        tests = [":cc_toolchain_path_mapping_test", "direct_msvc_linker_args_test", ":wasm_link_test"],
+        tests = [
+            ":bootstrap_link_env_test",
+            ":bootstrap_path_mapping_test",
+            ":cc_toolchain_path_mapping_test",
+            "direct_msvc_linker_args_test",
+            ":wasm_link_test",
+        ],
     )
