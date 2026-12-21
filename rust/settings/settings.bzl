@@ -550,6 +550,20 @@ def incompatible_do_not_include_transitive_data_in_compile_inputs():
         issue = "https://github.com/bazelbuild/rules_rust/issues/3915",
     )
 
+# buildifier: disable=unnamed-macro
+def incompatible_do_not_propagate_proc_macro_build_infos():
+    """Exclude build scripts reached through proc-macros from downstream compilation.
+
+    Disabled by default. When enabled, a proc-macro still receives its build script outputs
+    when it is compiled. Declare files it reads during expansion in the macro's `data`.
+    rust-analyzer continues to receive generated sources in both modes.
+    """
+    incompatible_flag(
+        name = "incompatible_do_not_propagate_proc_macro_build_infos",
+        build_setting_default = False,
+        issue = "https://github.com/bazelbuild/rules_rust/issues/4660",
+    )
+
 def codegen_units():
     """The default value for `--codegen-units` which also affects resource allocation for rustc actions.
 

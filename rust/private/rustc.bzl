@@ -186,6 +186,7 @@ def collect_deps(
         deps,
         proc_macro_deps,
         aliases,
+        toolchain,
         extra_named_deps = None,
         collect_linkstamps = True):
     """Walks through dependencies and collects the transitive dependencies.
@@ -194,6 +195,7 @@ def collect_deps(
         deps (list): The deps from ctx.attr.deps.
         proc_macro_deps (list): The proc_macro deps from `filter_deps(ctx)`.
         aliases (dict): A dict mapping aliased targets to their actual Crate information.
+        toolchain (rust_toolchain): Controls whether proc-macro build scripts propagate.
         extra_named_deps (depset[AliasableDepInfo], optional): Extra named dependencies.
         collect_linkstamps (bool, optional): Whether to inspect C++ deps for linkstamps.
 
@@ -292,12 +294,11 @@ def collect_deps(
             direct_crate_outputs.append(crate_info.output)
             if not is_proc_macro:
                 transitive_crate_outputs.append(dep_info.transitive_crate_outputs)
-
-            if not is_proc_macro:
                 transitive_noncrates.append(dep_info.transitive_noncrates)
                 transitive_link_search_paths.append(dep_info.link_search_path_files)
 
-            transitive_build_infos.append(dep_info.transitive_build_infos)
+            if not is_proc_macro or not toolchain._incompatible_do_not_propagate_proc_macro_build_infos:
+                transitive_build_infos.append(dep_info.transitive_build_infos)
 
             # If the dep is a dylib, include its own CcInfo in transitive_noncrates
             # so downstream binaries get the RPATH and runfiles for the .so
@@ -313,10 +314,12 @@ def collect_deps(
                     fail("Several deps are providing build information, " +
                          "only one is allowed in the dependencies")
                 build_info = dep_build_info
+
+                # Keep compile_data in BuildInfo. Adding it to transitive_data
+                # would also pass Cargo runfiles to every user of a proc-macro.
                 direct_build_infos.append(build_info)
                 if build_info.link_search_paths:
                     direct_link_search_paths.append(build_info.link_search_paths)
-                transitive_data.append(build_info.compile_data)
         else:
             fail("rust targets can only depend on rust_library, rust_*_library or cc_library " +
                  "targets.")
@@ -2166,6 +2169,7 @@ def rustc_compile(
         deps = deps,
         proc_macro_deps = proc_macro_deps,
         aliases = crate_info.aliases,
+        toolchain = rust_toolchain,
         extra_named_deps = extra_named_deps,
         collect_linkstamps = crate_info.type in ("bin", "cdylib", "proc-macro") and not experimental_use_cc_common_link,
     )
