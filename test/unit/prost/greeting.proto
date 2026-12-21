@@ -2,4 +2,8 @@ syntax = "proto3";
 
 package greeting;
 
-message Greeting {}
+import "test/unit/prost/person.proto";
+
+message Greeting {
+  person.Person recipient = 1;
+}
