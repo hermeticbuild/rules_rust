@@ -24,6 +24,7 @@ load(
     "can_build_metadata",
     "can_use_metadata_for_pipelining",
     "generate_output_diagnostics",
+    "generated_crate_hash",
 )
 load("//extensions/prost:providers.bzl", "ProstProtoInfo")
 load(":prost_transform.bzl", "ProstTransformInfo")
@@ -168,7 +169,7 @@ def _compile_rust(
       A DepVariantInfo provider.
     """
     toolchain = ctx.toolchains["@rules_rust//rust:toolchain_type"]
-    output_hash = repr(hash(src.path + ".prost"))
+    output_hash = generated_crate_hash(src, ctx.label, ctx.attr) or repr(hash(src.path + ".prost"))
 
     lib_name = "{prefix}{name}-{lib_hash}{extension}".format(
         prefix = "lib",
@@ -204,6 +205,7 @@ def _compile_rust(
         ctx = ctx,
         attr = attr,
         toolchain = toolchain,
+        allow_path_mapping = True,
         crate_info_dict = dict(
             name = crate_name,
             type = "rlib",
@@ -417,7 +419,13 @@ def _rust_prost_library_impl(ctx):
     ]
 
 rust_prost_library = rule(
-    doc = "A rule for generating a Rust library using Prost.",
+    doc = """A rule for generating a Rust library using Prost.
+
+The generated crate honors `--@rules_rust//rust/settings:generated_crate_variant`.
+When linking distinct copies of a proto, keep the default or assign different
+variants to the underlying `proto_library` configurations. Renaming a wrapper
+does not distinguish the generated Rust types.
+""",
     implementation = _rust_prost_library_impl,
     attrs = {
         "proto": attr.label(

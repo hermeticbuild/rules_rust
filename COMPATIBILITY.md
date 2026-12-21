@@ -97,6 +97,10 @@ this causes `E0460` (for example, "found possibly newer version of crate
 the `rust_library` for `leaf`. Its dependents will use the full library
 for both compilation and linking.
 
+If Prost generates `leaf`, set `tags = ["no-rust-path-mapping"]` on the
+`proto_library` that owns its source. The aspect reads tags there, so
+tagging `rust_prost_library` has no effect.
+
 Path mapping does not support `$(BINDIR)` or `$(GENDIR)` in `rustc_flags` or
 `rustc_env`. Use `$(execpath :target)` or `$(location :target)` to refer to
 a declared input.
