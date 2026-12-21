@@ -3,13 +3,21 @@
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:rust_common.bzl", "BuildInfo")
 load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen_library")
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
+load("@rules_testing//lib:truth.bzl", "matching")
 
 def _test_cc_linkopt_impl(env, target):
     # Assert
     env.expect.that_action(target.actions[0]) \
         .contains_at_least_args(["--codegen=link-arg=-shared"])
+    env.expect.that_action(target.actions[0]).argv().contains_predicate(
+        matching.all(
+            matching.str_startswith("input:0:"),
+            matching.str_endswith("/test/analysis"),
+        ),
+    )
 
 def _test_cc_linkopt(name):
     # Arrange
@@ -51,7 +59,8 @@ def _test_cc_lib_object_merging_impl(env, target):
     env.expect.that_action(target.actions[1]).mnemonic().contains("FileWrite")
     env.expect.that_action(target.actions[1]).content().contains("-lstatic=test_cc_lib_object_merging_cc")
     env.expect.that_action(target.actions[2]).mnemonic().contains("FileWrite")
-    env.expect.that_action(target.actions[2]).content().contains("-Lnative=")
+    env.expect.that_action(target.actions[2]).content().equals("-Lnative=${pwd}/${cargo_data:0}")
+    env.expect.that_bool(target[BuildInfo].directive_paths_are_portable).equals(True)
 
 def _test_cc_lib_object_merging_disabled_impl(env, target):
     # no FileWrite actions writing arg files registered

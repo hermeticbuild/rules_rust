@@ -97,6 +97,10 @@ or in `link_search_paths` (e.g. `-Lnative=${pwd}/${cargo_data:0}/lib`).
 The index is local to this BuildInfo. Preserve `directive_path_roots` in order
 when forwarding those files. Listing a directory here does not add it to the
 reader's inputs.
+
+When only `link_search_paths` uses indexed paths and `dep_env` is absent,
+a native search may use a library File to denote its containing directory.
+The producer must include that library in `compile_data` for every reader.
 """,
     fields = {
         "bin_link_flags": "Optional[File]: file of binary-scoped `BIN=-Clink-arg=FLAG` records in emission order. Empty BIN applies to all binaries; otherwise matched exactly against `cargo_bin_name`.",
@@ -104,7 +108,7 @@ reader's inputs.
         "cdylib_link_flags": "Optional[File]: file of `-Clink-arg`s to pass to rustc only when the crate is built as a cdylib (`cargo::rustc-cdylib-link-arg`); propagated transitively to cdylibs.",
         "compile_data": "Depset[File]: Compile data that should remain available to transitive dependents.",
         "dep_env": "Optional[File]: extra build script environment variables to be set to direct dependencies.",
-        "directive_path_roots": "Optional tuple of generated directory Files referenced by index in `rustc_env`, `dep_env` and `link_search_paths`. Omit or use an empty tuple for files without indexed paths.",
+        "directive_path_roots": "Optional tuple of generated directory Files referenced by index in `rustc_env`, `dep_env` and `link_search_paths`, or library Files for native searches only. Omit or use an empty tuple for files without indexed paths.",
         "directive_paths_are_portable": "Optional bool. Set to True if all emitted environment and flag files work in either path layout, including paths forwarded from dependencies. Omit to keep Rust compiler actions reading these files configured.",
         "flags": "Optional[File]: file containing additional flags to pass to rustc",
         "link_search_paths": "Optional[File]: file containing search paths to pass to rustc and linker",

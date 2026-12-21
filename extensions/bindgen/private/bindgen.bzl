@@ -168,21 +168,17 @@ def _generate_cc_link_build_info(ctx, cc_lib):
     compile_data = []
 
     rustc_flags = []
-    linker_search_paths = []
 
     for linker_input in cc_lib[CcInfo].linking_context.linker_inputs.to_list():
         for lib in linker_input.libraries:
             if lib.static_library:
                 rustc_flags.append("-lstatic={}".format(get_lib_name_default(lib.static_library)))
-                linker_search_paths.append(lib.static_library.dirname)
                 compile_data.append(lib.static_library)
             elif lib.pic_static_library:
                 rustc_flags.append("-lstatic={}".format(get_lib_name_default(lib.pic_static_library)))
-                linker_search_paths.append(lib.pic_static_library.dirname)
                 compile_data.append(lib.pic_static_library)
             elif lib.dynamic_library:
                 rustc_flags.append("-ldylib={}".format(get_lib_name_default(lib.dynamic_library)))
-                linker_search_paths.append(lib.dynamic_library.dirname)
                 compile_data.append(lib.dynamic_library)
 
     if not compile_data:
@@ -196,12 +192,18 @@ def _generate_cc_link_build_info(ctx, cc_lib):
         content = "\n".join(rustc_flags),
     )
 
+    # Preserve search order but let each compiler resolve the directory in
+    # its own layout. One library per directory is enough to identify it.
+    search_roots = {}
+    for library in compile_data:
+        search_roots.setdefault(library.dirname, library)
+
     link_search_paths = ctx.actions.declare_file("{}.link_search_paths".format(ctx.label.name))
     ctx.actions.write(
         output = link_search_paths,
         content = "\n".join([
-            "-Lnative=${{pwd}}/{}".format(path)
-            for path in depset(linker_search_paths).to_list()
+            "-Lnative=${{pwd}}/${{cargo_data:{}}}".format(i)
+            for i in range(len(search_roots))
         ]),
     )
 
@@ -209,6 +211,8 @@ def _generate_cc_link_build_info(ctx, cc_lib):
         build_script_data = depset([]),
         compile_data = depset(compile_data),
         dep_env = None,
+        directive_path_roots = tuple(search_roots.values()),
+        directive_paths_are_portable = True,
         flags = rustc_flags_file,
         # linker_flags is provided via CcInfo
         linker_flags = None,

@@ -1510,10 +1510,15 @@ def construct_arguments(
                     owners[flag_file].append(info.out_dir)
 
         if cargo_roots:
-            # _process_build_scripts includes these directories unconditionally.
+            # _process_build_scripts always stages OUT_DIR and compile_data.
+            # Native library roots must be in compile_data, so bind them here
+            # without scanning every compiler input for optional directories.
             for info in infos:
                 if info.out_dir in cargo_roots:
                     _add_cargo_root(process_wrapper_flags, info.out_dir, cargo_roots.pop(info.out_dir))
+            for root in cargo_roots.keys():
+                if not root.is_directory:
+                    _add_cargo_root(process_wrapper_flags, root, cargo_roots.pop(root))
 
         for flag_file, directories in owners.items():
             if directories == None:
@@ -2081,6 +2086,7 @@ def _add_cargo_root(flags, root, index):
         [root],
         before_each = "--cargo-root",
         format_each = "input:" + index + ":%s",
+        map_each = _get_out_dir_path,
         expand_directories = False,
     )
 
