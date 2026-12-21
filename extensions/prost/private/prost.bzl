@@ -204,6 +204,7 @@ def _compile_rust(
         ctx = ctx,
         attr = attr,
         toolchain = toolchain,
+        allow_path_mapping = True,
         crate_info_dict = dict(
             name = crate_name,
             type = "rlib",
