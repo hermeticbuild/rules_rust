@@ -115,6 +115,7 @@ def _create_simple_rust_bindgen_library(test_name):
         name = test_name + "_cc",
         hdrs = ["simple.h"],
         srcs = ["simple.cc"],
+        defines = ["SIMPLE_DEFINE=1"],
     )
 
     rust_bindgen_library(
@@ -224,11 +225,11 @@ def _test_resource_dir_impl(env, target):
     env.expect.that_int(len(target.actions)).is_greater_than(0)
     env.expect.that_action(target.actions[0]).mnemonic().contains("RustBindgen")
     env.expect.that_action(target.actions[0]).contains_at_least_args(
-        ["-isystem", "/fake/builtin/sys/include"],
+        ["-isystem", "/fake/builtin/sys/include", "-DSIMPLE_DEFINE=1"],
     )
     env.expect.that_action(target.actions[0]).argv().contains_predicate(
         matching.all(
-            matching.str_startswith("-resource-dir="),
+            matching.str_startswith("-resource-dir=bazel-out/cfg/bin/"),
             matching.str_endswith("/resource/dir"),
         ),
     )
@@ -243,6 +244,7 @@ def _test_resource_dir(name):
         target = name + "_rust_bindgen__bindgen",
         impl = _test_resource_dir_impl,
         config_settings = {
+            "//command_line_option:experimental_output_paths": "strip",
             "//command_line_option:extra_toolchains": [str(native.package_relative_label(name + "_toolchain"))],
         },
     )

@@ -26,7 +26,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rules_rust//rust:rust_common.bzl", "BuildInfo")
 
 # buildifier: disable=bzl-visibility
-load("@rules_rust//rust/private:rustc.bzl", "get_linker_and_args")
+load("@rules_rust//rust/private:rustc.bzl", "can_defer_env", "linker", "process_wrapper_executable")
 
 # buildifier: disable=bzl-visibility
 load("@rules_rust//rust/private:utils.bzl", "find_cc_toolchain", "get_lib_name_default", "get_preferred_artifact")
@@ -217,22 +217,31 @@ def _generate_cc_link_build_info(ctx, cc_lib):
         rustc_env = None,
     )
 
-def _get_resource_dir(cc_toolchain):
-    """Returns the resource directory for the given cc_toolchain."""
-
-    # We use a bit of a hack to find the resource directory: We know that the builtin header
-    # stdbool.h (chosen relatively arbitrarily) needs to appear in `cc_toolchain.all_files`, so we
-    # search for it and use the directory above the include directory as the resource directory.
-    # This isn't ideal, but mboehme@google.com believes there is no more direct way of doing this.
-    for f in cc_toolchain.all_files.to_list():
-        if f.basename == "stdbool.h":
-            path = f.path
-            for _ in range(path.count("/") + 1):
-                if paths.basename(path) == "include":
-                    return paths.dirname(path)
-                path = paths.dirname(path)
-
+def _get_resource_dir(header):
+    path = header.dirname
+    for _ in range(path.count("/") + 1):
+        if paths.basename(path) == "include":
+            return paths.dirname(path)
+        path = paths.dirname(path)
     return None
+
+def _bindgen_env(config):
+    env = {"RUST_BACKTRACE": "1"}
+    if config.libclang:
+        env["LIBCLANG_PATH"] = config.libclang.dirname
+    if config.clang:
+        env["CLANG_PATH"] = config.clang.path
+    if config.rustfmt:
+        env["RUSTFMT"] = config.rustfmt.path
+    env.update(linker.env(config.link))
+    if config.libstdcxx != None:
+        env["LD_LIBRARY_PATH"] = ":".join([f.dirname for f in config.libstdcxx])
+        env["DYLD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]
+    return env
+
+def _mapped_env(item):
+    env = _bindgen_env(item.config)
+    return [key + "=" + env[key] for key in item.keys]
 
 def _rust_bindgen_impl(ctx):
     # nb. We can't grab the cc_library`s direct headers, so a header must be provided.
@@ -252,20 +261,7 @@ def _rust_bindgen_impl(ctx):
 
     cc_toolchain, feature_configuration = find_cc_toolchain(ctx = ctx)
 
-    tools = depset(([clang_bin] if clang_bin else []), transitive = [cc_toolchain.all_files])
-
-    env = {
-        "RUST_BACKTRACE": "1",
-    }
-
-    if libclang:
-        # libclang should only have 1 output file
-        libclang_dir = _get_libs_for_static_executable(libclang).to_list()[0].dirname
-        env["LIBCLANG_PATH"] = libclang_dir
-
-    if clang_bin:
-        env["CLANG_PATH"] = clang_bin.path
-
+    tools = depset([clang_bin] if clang_bin else [], transitive = [cc_toolchain.all_files])
     args = ctx.actions.args()
 
     # Configure Bindgen Arguments
@@ -303,15 +299,15 @@ def _rust_bindgen_impl(ctx):
         args.add("--experimental")
         args.add("--wrap-static-fns")
         args.add("--wrap-static-fns-path")
-        args.add(c_output.path)
+        args.add(c_output)
 
     # Vanilla usage of bindgen produces formatted output, here we do the same if we have `rustfmt` in our toolchain.
     rustfmt_toolchain = ctx.toolchains[Label("@rules_rust//rust/rustfmt:toolchain_type")]
     if rustfmt_toolchain and toolchain.default_rustfmt:
-        # Bindgen is able to find rustfmt using the RUSTFMT environment variable
-        env.update({"RUSTFMT": rustfmt_toolchain.rustfmt.path})
+        rustfmt = rustfmt_toolchain.rustfmt
         tools = depset(transitive = [tools, rustfmt_toolchain.all_files])
     else:
+        rustfmt = None
         args.add("--no-rustfmt-bindings")
 
     # Configure Clang Arguments
@@ -325,9 +321,12 @@ def _rust_bindgen_impl(ctx):
     # warns about each one and buries the real output.
     args.add("-Wno-unused-command-line-argument")
 
-    resource_dir = _get_resource_dir(cc_toolchain)
-    if resource_dir:
-        args.add("-resource-dir=%s" % resource_dir)
+    # Infer the resource directory from the first built-in stdbool.h.
+    # Defer its path until Bazel has chosen the action's output layout.
+    for f in cc_toolchain.all_files.to_list():
+        if f.basename == "stdbool.h" and _get_resource_dir(f):
+            args.add_all([f], map_each = _get_resource_dir, format_each = "-resource-dir=%s")
+            break
 
     compile_variables = cc_common.create_compile_variables(
         cc_toolchain = cc_toolchain,
@@ -343,10 +342,102 @@ def _rust_bindgen_impl(ctx):
         ),
         user_compile_flags = ctx.attr.clang_flags,
     )
-    compile_flags = cc_common.get_memory_inefficient_command_line(
+    args.add_all([struct(
         feature_configuration = feature_configuration,
-        action_name = CPP_COMPILE_ACTION_NAME,
         variables = compile_variables,
+        clang_flags = ctx.attr.clang_flags,
+    )], map_each = _clang_flags)
+    defines = cc_lib[CcInfo].compilation_context.defines.to_list()
+    args.add_all(defines, format_each = "-D%s")
+
+    clang_libs = _get_libs_for_static_executable(libclang) if libclang else depset()
+    std_libs = _get_libs_for_static_executable(libstdcxx) if libstdcxx else depset()
+    config = struct(
+        clang = clang_bin,
+        libclang = clang_libs.to_list()[0] if libclang else None,
+        libstdcxx = std_libs.to_list() if libstdcxx else None,
+        rustfmt = rustfmt,
+        link = linker.configure(ctx, "bin", rust_toolchain, cc_toolchain, feature_configuration, None, False),
+    )
+    env = _bindgen_env(config)
+
+    # Bindgen writes a literal #include into its C thunks. Keep generated
+    # entry headers configured. For independently mapped C++ compilation,
+    # use a source header that includes the generated header by name.
+    can_map = not wrap_static_fns or header.is_source
+
+    # CcInfo has already expanded $(execpath) in propagated defines. A
+    # literal -D path would point outside the mapped header tree.
+    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+    can_map = can_map and not any([output_root in define.replace("\\", "/") for define in defines])
+
+    # Bazel does not map action env values. Keep scalars (including Apple's
+    # SDK selectors) visible to Bazel and defer only generated paths.
+    keys = [key for key, value in env.items() if output_root in value.replace("\\", "/")]
+    executable = bindgen_bin
+    arguments = [args]
+    can_map = can_map and all([can_defer_env(key, env[key], stamp = False) for key in keys])
+    if can_map and keys:
+        values = ctx.actions.args()
+        values.set_param_file_format("multiline")
+        values.use_param_file("%s", use_always = True)
+        values.add_all([struct(config = config, keys = keys)], map_each = _mapped_env)
+        for key in keys:
+            env.pop(key)
+        executable = process_wrapper_executable(rust_toolchain)
+        tools = depset([bindgen_bin], transitive = [tools])
+        command = ctx.actions.args()
+        command.add("--")
+        command.add(bindgen_bin)
+        arguments = ["--env-file", values, command, args]
+
+    ctx.actions.run(
+        executable = executable,
+        inputs = depset(transitive = [cc_lib[CcInfo].compilation_context.headers, clang_libs, std_libs]),
+        outputs = [output] + ([c_output] if wrap_static_fns else []),
+        mnemonic = "RustBindgen",
+        progress_message = "Generating bindings for %{label} (RustBindgen)",
+        env = env,
+        arguments = arguments,
+        execution_requirements = {"supports-path-mapping": ""} if can_map else {},
+        tools = tools,
+        toolchain = "@rules_rust_bindgen//:toolchain_type",
+    )
+
+    if ctx.attr.merge_cc_lib_objects_into_rlib:
+        providers = [
+            _generate_cc_link_build_info(ctx, cc_lib),
+            # As in https://github.com/bazelbuild/rules_rust/pull/2361, we want
+            # to link cc_lib to the direct parent (rlib) using `-lstatic=<cc_lib>`
+            # rustc flag. Hence, we do not need to provide the whole CcInfo of
+            # cc_lib because it will cause the downstream binary to link the cc_lib
+            # again. The CcInfo here only contains the custom link flags (i.e.
+            # linkopts attribute) specified by users in cc_lib.
+            CcInfo(
+                linking_context = cc_common.create_linking_context(
+                    linker_inputs = depset([cc_common.create_linker_input(
+                        owner = ctx.label,
+                        user_link_flags = _get_user_link_flags(cc_lib),
+                    )]),
+                ),
+            ),
+        ]
+    else:
+        providers = [cc_lib[CcInfo]]
+
+    return providers + [
+        OutputGroupInfo(
+            bindgen_bindings = depset([output]),
+            bindgen_c_thunks = depset(([c_output] if wrap_static_fns else [])),
+        ),
+    ]
+
+def _clang_flags(config):
+    flags = []
+    compile_flags = cc_common.get_memory_inefficient_command_line(
+        feature_configuration = config.feature_configuration,
+        action_name = CPP_COMPILE_ACTION_NAME,
+        variables = config.variables,
     )
 
     # Bindgen forcibly uses clang.
@@ -406,13 +497,13 @@ def _rust_bindgen_impl(ctx):
             continue
 
         if open_arg:
-            args.add(arg)
+            flags.append(arg)
             open_arg = False
             continue
 
         # The cc_toolchain merged these flags into its returned flags - don't strip these out.
-        if arg in ctx.attr.clang_flags:
-            args.add(arg)
+        if arg in config.clang_flags:
+            flags.append(arg)
             if arg in param_flags_known_to_clang:
                 open_arg = True
             continue
@@ -426,73 +517,13 @@ def _rust_bindgen_impl(ctx):
             skip_next = True
             continue
 
-        args.add(arg)
+        flags.append(arg)
 
         if arg in param_flags_known_to_clang:
             open_arg = True
             continue
 
-    # Propagated defines should be made visible to clang
-    for define in ctx.attr.cc_lib[CcInfo].compilation_context.defines.to_list():
-        args.add("-D" + define)
-
-    _, _, _, linker_env = get_linker_and_args(ctx, "bin", rust_toolchain, cc_toolchain, feature_configuration, None)
-    env.update(**linker_env)
-
-    # Set the dynamic linker search path so that clang uses the libstdcxx from the toolchain.
-    # DYLD_LIBRARY_PATH is LD_LIBRARY_PATH on macOS.
-    if libstdcxx:
-        env["LD_LIBRARY_PATH"] = ":".join([f.dirname for f in _get_libs_for_static_executable(libstdcxx).to_list()])
-        env["DYLD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]
-
-    ctx.actions.run(
-        executable = bindgen_bin,
-        inputs = depset(
-            [header],
-            transitive = [
-                cc_lib[CcInfo].compilation_context.headers,
-            ] + ([
-                _get_libs_for_static_executable(libclang),
-            ] if libclang else []) + ([
-                _get_libs_for_static_executable(libstdcxx),
-            ] if libstdcxx else []),
-        ),
-        outputs = [output] + ([c_output] if wrap_static_fns else []),
-        mnemonic = "RustBindgen",
-        progress_message = "Generating bindings for %{label} (RustBindgen)",
-        env = env,
-        arguments = [args],
-        tools = tools,
-        toolchain = "@rules_rust_bindgen//:toolchain_type",
-    )
-
-    if ctx.attr.merge_cc_lib_objects_into_rlib:
-        providers = [
-            _generate_cc_link_build_info(ctx, cc_lib),
-            # As in https://github.com/bazelbuild/rules_rust/pull/2361, we want
-            # to link cc_lib to the direct parent (rlib) using `-lstatic=<cc_lib>`
-            # rustc flag. Hence, we do not need to provide the whole CcInfo of
-            # cc_lib because it will cause the downstream binary to link the cc_lib
-            # again. The CcInfo here only contains the custom link flags (i.e.
-            # linkopts attribute) specified by users in cc_lib.
-            CcInfo(
-                linking_context = cc_common.create_linking_context(
-                    linker_inputs = depset([cc_common.create_linker_input(
-                        owner = ctx.label,
-                        user_link_flags = _get_user_link_flags(cc_lib),
-                    )]),
-                ),
-            ),
-        ]
-    else:
-        providers = [cc_lib[CcInfo]]
-
-    return providers + [
-        OutputGroupInfo(
-            bindgen_bindings = depset([output]),
-            bindgen_c_thunks = depset(([c_output] if wrap_static_fns else [])),
-        ),
-    ]
+    return flags
 
 rust_bindgen = rule(
     doc = "Generates a rust source file from a cc_library and a header.",
