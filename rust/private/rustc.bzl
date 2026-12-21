@@ -3246,41 +3246,40 @@ def establish_cc_info(
         # by creating a symlink to the .rlib with a .a extension.
         dot_a = make_static_lib_symlink(ctx.label.package, ctx.actions, crate_info.output)
 
-        if cc_toolchain:
-            kwargs = {}
-            if use_pic:
-                kwargs["pic_static_library"] = dot_a
-            else:
-                kwargs["static_library"] = dot_a
+        kwargs = {}
+        if use_pic:
+            kwargs["pic_static_library"] = dot_a
+        else:
+            kwargs["static_library"] = dot_a
 
-            lto_compilation_context = None
-            if lto_object:
-                lto_compilation_context = cc_common.create_lto_compilation_context(
-                    objects = {
-                        lto_object: (None, []),
-                    },
-                )
-
-            library_to_link_kwargs = dict(
-                actions = ctx.actions,
-                feature_configuration = feature_configuration,
-                cc_toolchain = cc_toolchain,
-                alwayslink = getattr(attr, "alwayslink", False),
-                **kwargs
+        lto_compilation_context = None
+        if lto_object:
+            lto_compilation_context = cc_common.create_lto_compilation_context(
+                objects = {
+                    lto_object: (None, []),
+                },
             )
-            if lto_object:
-                if use_pic:
-                    library_to_link_kwargs.update({
-                        "pic_objects": [lto_object],
-                        "pic_lto_compilation_context": lto_compilation_context,
-                    })
-                else:
-                    library_to_link_kwargs.update({
-                        "objects": [lto_object],
-                        "lto_compilation_context": lto_compilation_context,
-                    })
 
-            library_to_link = cc_common.create_library_to_link(**library_to_link_kwargs)
+        library_to_link_kwargs = dict(
+            actions = ctx.actions,
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            alwayslink = getattr(attr, "alwayslink", False),
+            **kwargs
+        )
+        if lto_object:
+            if use_pic:
+                library_to_link_kwargs.update({
+                    "pic_objects": [lto_object],
+                    "pic_lto_compilation_context": lto_compilation_context,
+                })
+            else:
+                library_to_link_kwargs.update({
+                    "objects": [lto_object],
+                    "lto_compilation_context": lto_compilation_context,
+                })
+
+        library_to_link = cc_common.create_library_to_link(**library_to_link_kwargs)
     elif crate_info.type == "cdylib":
         if cc_toolchain:
             library_to_link = cc_common.create_library_to_link(
