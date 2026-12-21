@@ -749,25 +749,24 @@ def apple_deployment_target_env(link_args):
         return {}
     return {var: version}
 
-def symlink_for_ambiguous_lib(actions, toolchain, crate_info, lib):
+def symlink_for_ambiguous_lib(ctx, toolchain, lib, reserved_names, index):
     """Constructs a disambiguating symlink for a library dependency.
 
     Args:
-      actions (Actions): The rule's context actions object.
+      ctx (ctx): The rule context.
       toolchain: The Rust toolchain object.
-      crate_info (CrateInfo): The target crate's info.
       lib (File): The library to symlink to.
+      reserved_names (dict): Real library names in this link.
+      index (int): First alias suffix to try.
 
     Returns:
-      (File): The disambiguating symlink for the library.
+      (File, int): The symlink and the next suffix to try.
     """
     # FIXME: Once the relative order part of the native-link-modifiers rustc
     # feature is stable, we should be able to eliminate the need to construct
     # symlinks by passing the full paths to the libraries.
     # https://github.com/rust-lang/rust/issues/81490.
 
-    # Take the absolute value of hash() since it could be negative.
-    path_hash = abs(hash(lib.path))
     lib_name = get_lib_name_for_windows(lib) if toolchain.target_abi == "msvc" else get_lib_name_default(lib)
 
     if toolchain.target_abi == "msvc":
@@ -782,33 +781,36 @@ def symlink_for_ambiguous_lib(actions, toolchain, crate_info, lib):
         prefix = "lib"
         extension = ".a"
 
-    # Ensure the symlink follows the lib<name>.a pattern on Unix-like platforms
-    # or <name>.lib on Windows.
-    # Add a hash of the original library path to disambiguate libraries with the same basename.
-    symlink_name = "{}{}-{}{}".format(prefix, lib_name, path_hash, extension)
+    # A hash of lib.path would bake the configuration into rustc's -l flags.
+    # Keep ordinary numbered archives like Cargo's libfoo-0.a out of the
+    # alias namespace. Build script outputs are absent from linker_inputs.
+    lib_name += "-rules_rust"
 
-    # Add the symlink to a target crate-specific _ambiguous_libs/ subfolder,
-    # to avoid possible collisions with sibling crates that may depend on the
-    # same ambiguous libraries.
-    symlink = actions.declare_file("_ambiguous_libs/" + crate_info.output.basename + "/" + symlink_name)
-    actions.symlink(
+    # Skip real names even when they occur later in the link. At most
+    # len(reserved_names) candidates can be taken.
+    for _ in range(len(reserved_names) + 1):
+        lookup_name = "{}-{}{}".format(lib_name, index, ".pic" if extension == ".pic.a" else "")
+        if lookup_name.lower() not in reserved_names:
+            break
+        index += 1
+    symlink_name = "{}{}-{}{}".format(prefix, lib_name, index, extension)
+
+    # Keep nested target names distinct (a/tool and b/tool). The crate output
+    # can belong to another package when linking a rust_doc_test.
+    symlink = ctx.actions.declare_file("_ambiguous_libs/" + ctx.label.name + "/" + symlink_name)
+    ctx.actions.symlink(
         output = symlink,
         target_file = lib,
         progress_message = "Creating symlink to ambiguous lib: {}".format(lib.path),
     )
-    return symlink
+    return symlink, index + 1
 
-def _disambiguate_libs(actions, toolchain, crate_info, linker_inputs, use_pic):
+def _disambiguate_libs(ctx, toolchain, linker_inputs, use_pic):
     """Constructs disambiguating symlinks for ambiguous library dependencies.
 
-    The symlinks are all created in a _ambiguous_libs/ subfolder specific to
-    the target crate to avoid possible collisions with sibling crates that may
-    depend on the same ambiguous libraries.
-
     Args:
-      actions (Actions): The rule's context actions object.
+      ctx (ctx): The rule context.
       toolchain: The Rust toolchain object.
-      crate_info (CrateInfo): The target crate's info.
       linker_inputs (list[LinkerInput]): The target crate's native linker inputs.
       use_pic: (boolean): Whether the build should use PIC.
 
@@ -821,23 +823,20 @@ def _disambiguate_libs(actions, toolchain, crate_info, linker_inputs, use_pic):
     # symlinks by passing the full paths to the libraries.
     # https://github.com/rust-lang/rust/issues/81490.
 
-    # A dictionary from ambiguous library artifacts to their corresponding
-    # symlinks.
+    # Collect distinct Files requiring aliases. Defer naming until all real
+    # lookup names are known, including those later in the link.
     ambiguous_libs = {}
-
-    # A dictionary maintaining a mapping from preferred library name to the
-    # last visited artifact with that name.
     visited_libs = {}
+    get_lib_name = get_lib_name_for_windows if toolchain.target_abi == "msvc" else get_lib_name_default
     for link_input in linker_inputs:
         for lib in link_input.libraries:
-            # FIXME: Dynamic libs are not disambiguated right now, there are
-            # cases where those have a non-standard name with version (e.g.,
-            # //test/unit/versioned_libs). We hope that the link modifiers
-            # stabilization will come before we need to make this work.
-            if _is_dylib(lib):
-                continue
             artifact = get_preferred_artifact(lib, use_pic)
-            name = get_lib_name_for_windows(artifact) if toolchain.target_os.startswith("windows") else get_lib_name_default(artifact)
+            name = get_lib_name(artifact)
+
+            # Dynamic libraries also occupy lookup names but never need archive aliases.
+            if _is_dylib(lib):
+                visited_libs.setdefault(name, None)
+                continue
 
             # On Linux-like platforms, normally library base names start with
             # `lib`, following the pattern `lib[name].(a|lo)` and we pass
@@ -853,25 +852,25 @@ def _disambiguate_libs(actions, toolchain, crate_info, linker_inputs, use_pic):
                 toolchain.target_os.startswith("windows") and not artifact.basename.endswith(".lib")
             )
 
-            # Detect cases where we need to disambiguate library dependencies
-            # by constructing symlinks.
-            if (
-                needs_symlink_to_standardize_name or
-                # We have multiple libraries with the same name.
-                (name in visited_libs and visited_libs[name].path != artifact.path)
-            ):
-                # Disambiguate the previously visited library (if we just detected
-                # that it is ambiguous) and the current library. Key by `File`
-                # identity to distinguish configurations without depending on
-                # exec paths rewritten by Bazel's path mapping.
-                if name in visited_libs:
-                    old_artifact = visited_libs[name]
-                    if old_artifact not in ambiguous_libs:
-                        ambiguous_libs[old_artifact] = symlink_for_ambiguous_lib(actions, toolchain, crate_info, old_artifact)
-                ambiguous_libs[artifact] = symlink_for_ambiguous_lib(actions, toolchain, crate_info, artifact)
-
+            previous = visited_libs.get(name)
+            if previous and previous != artifact:
+                ambiguous_libs[previous] = None
+                ambiguous_libs[artifact] = None
+            elif needs_symlink_to_standardize_name:
+                ambiguous_libs[artifact] = None
             visited_libs[name] = artifact
-    return ambiguous_libs
+
+    if not ambiguous_libs:
+        return {}
+
+    # A generated alias must not shadow a real library on case-insensitive
+    # filesystems. Leave the original linker names and their order intact.
+    reserved_names = {name.lower(): True for name in visited_libs}
+    symlinks = {}
+    index = 0
+    for lib in ambiguous_libs:
+        symlinks[lib], index = symlink_for_ambiguous_lib(ctx, toolchain, lib, reserved_names, index)
+    return symlinks
 
 def _depend_on_metadata(crate_info, depend_on_metadata = None):
     """Determines if we can depend on metadata for this crate.
@@ -1007,7 +1006,7 @@ def collect_inputs(
     if is_linking_action:
         if linker_inputs == None:
             linker_inputs = dep_info.transitive_noncrates.to_list()
-        ambiguous_libs = _disambiguate_libs(ctx.actions, toolchain, crate_info, linker_inputs, use_pic)
+        ambiguous_libs = _disambiguate_libs(ctx, toolchain, linker_inputs, use_pic)
         libs_from_linker_inputs = _collect_libs_from_linker_inputs(linker_inputs, use_pic) + [
             additional_input
             for linker_input in linker_inputs
@@ -2774,7 +2773,6 @@ def rustc_compile(
                 not use_cc_common_link and
                 not apple_cdylib and
                 rust_toolchain.target_arch not in ("wasm32", "wasm64") and
-                not ambiguous_libs and
                 _link_inputs_support_mapping(ctx, linker_inputs)
             )
 
