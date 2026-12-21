@@ -61,7 +61,7 @@ DepInfo = provider(
         "dep_env": "File: File with environment variables direct dependencies build scripts rely upon.",
         "direct_crates": "depset[AliasableDepInfo]",
         "link_search_path_files": "depset[File]: All transitive files containing search paths to pass to the linker",
-        "transitive_build_infos": "depset[BuildInfo]",
+        "transitive_build_infos": "depset[BuildInfo]: Build scripts for compilation, including those reached through proc-macros by default.",
         "transitive_crate_outputs": "depset[File]: All transitive crate outputs.",
         "transitive_crates": "depset[CrateInfo]",
         "transitive_data": "depset[File]: Data of all transitive non-macro dependencies.",
