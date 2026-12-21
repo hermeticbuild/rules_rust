@@ -2752,13 +2752,15 @@ def rustc_compile(
                 _link_inputs_support_mapping(linker_inputs)
             )
 
-        # Opt the full and metadata actions in together. Only inherited
-        # Cargo search files can be rebound here.
+        # Toolchain flags already contain expanded $(RUST_SYSROOT) and
+        # $(location) strings. Check the toolchain's output root because
+        # generated stdlib inputs can live outside the sysroot.
         locations = None
         if (allow_path_mapping and
             not embeds_paths and
             not dep_info.proc_macros_require_configured_paths and
             args.flags_support_path_mapping and
+            not any([rust_toolchain.sysroot_anchor.root.path in flag for flag in collected_extra_flags]) and
             not skip_expanding_rustc_env and
             not build_env_files and
             not lint_files and
