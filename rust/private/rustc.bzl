@@ -663,8 +663,7 @@ def _get_linker_args(linker_config):
 
     return link_args
 
-# Cargo's runner needs the same linker selection, filtering and C++ feature
-# expansion as rustc, with its own action's path mapper.
+# Cargo and bindgen need rustc's linker configuration with their own path mapper.
 linker = struct(
     configure = _get_linker_config,
     args = _get_linker_args,
@@ -1201,10 +1200,19 @@ def _has_stable_stamp(value):
 #
 # An absent stable key still triggers the fallback because analysis cannot
 # inspect the workspace status file.
-def _can_defer_env(key, value, stamp):
+def can_defer_env(key, value, stamp):
+    """Whether an environment entry can be moved into process_wrapper's --env-file."""
     if "\n" in key or "\n" in value or value.endswith(("\\", "\r")):
         return False
     return not (stamp and _has_stable_stamp(value))
+
+def process_wrapper_executable(rust_toolchain):
+    """Return the Rust toolchain's process wrapper with its matching runfiles."""
+    process_wrapper = rust_toolchain.process_wrapper
+
+    # Derived toolchains can replace the executable without replacing its runfiles.
+    wrapper_files = getattr(rust_toolchain, "_process_wrapper_files_to_run", None)
+    return wrapper_files if wrapper_files and wrapper_files.executable == process_wrapper else process_wrapper
 
 def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
     """Return generated location tokens by key, or None to keep configured paths."""
@@ -1223,7 +1231,7 @@ def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
         # Source paths need no mapping. A later setting may also have won.
         if not location_expansion.matches_generated_value(tokens, env.get(key)):
             continue
-        if not _can_defer_env(key, env[key], stamp):
+        if not can_defer_env(key, env[key], stamp):
             return None
         locations[key] = tokens
     return locations
@@ -2650,15 +2658,9 @@ def rustc_compile(
     env.update(extra_env)
     link_env_sources = {key: source for key, source in args.link_env_sources.items() if key not in extra_env}
 
-    process_wrapper = rust_toolchain.process_wrapper
+    process_wrapper = process_wrapper_executable(rust_toolchain)
     if not process_wrapper:
         fail("No process wrapper was defined for {}".format(ctx.label))
-
-    # Derived toolchains can replace the public executable without replacing
-    # the original wrapper's runfiles.
-    wrapper_files = getattr(rust_toolchain, "_process_wrapper_files_to_run", None)
-    if wrapper_files and wrapper_files.executable == process_wrapper:
-        process_wrapper = wrapper_files
 
     if stamp:
         declared_env = ctx.actions.declare_file(crate_info.output.basename + ".declared-env.json", sibling = crate_info.output)
@@ -2778,7 +2780,7 @@ def rustc_compile(
             not has_generated_rustc_flags(collected_extra_flags, rust_toolchain) and
             not skip_expanding_rustc_env and
             not lint_files and
-            all([_can_defer_env(key, env[key], stamp) for key in link_env_sources])):
+            all([can_defer_env(key, env[key], stamp) for key in link_env_sources])):
             locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
         execution_requirements = {"supports-path-mapping": ""} if locations != None else {}
 

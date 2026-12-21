@@ -11,7 +11,7 @@
 
 #ifdef SIMPLE_DEFINE
 
-static const int64_t SIMPLE_VALUE = 42;
+#include <simple/value.h>
 
 #endif
 
