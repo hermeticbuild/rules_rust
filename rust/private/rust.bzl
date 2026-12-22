@@ -1900,6 +1900,7 @@ def rust_test_suite(name, srcs, shared_srcs = [], deps = [], proc_macro_deps = [
     # If test_suite.tests is empty, Bazel will unhelpfully include all tests
     # from the package. Require an extra tag so they are filtered out again.
     tags = ["restrict_" + name] + kwargs.pop("tags", [])
+    skip_deps_verification = kwargs.get("skip_deps_verification", False)
 
     for src in srcs:
         if not src.endswith(".rs"):
@@ -1922,9 +1923,9 @@ def rust_test_suite(name, srcs, shared_srcs = [], deps = [], proc_macro_deps = [
             srcs = [src] + shared_srcs,
             tags = tags,
             crate_name = crate_name,
-            deps = deps + proc_macro_deps,
-            proc_macro_deps = deps + proc_macro_deps,
-            **kwargs
+            deps = deps if skip_deps_verification else deps + proc_macro_deps,
+            proc_macro_deps = proc_macro_deps if skip_deps_verification else deps + proc_macro_deps,
+            **kwargs,
         )
         tests.append(test_name)
 
