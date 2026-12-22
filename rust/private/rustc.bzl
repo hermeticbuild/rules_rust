@@ -957,6 +957,10 @@ def collect_inputs(
     # flattened on each transitive rust_library dependency.
     is_linking_action = crate_info.type not in ("lib", "rlib") or force_link_inputs
 
+    # rustc produces staticlib archives with LLVM's built-in archiver and never
+    # invokes an external linker unless force_link_inputs is set (e.g. rustdoc tests).
+    needs_external_linker = (is_linking_action and crate_info.type != "staticlib") or force_link_inputs
+
     libs_from_linker_inputs = []
     ambiguous_libs = {}
     if is_linking_action:
@@ -1016,7 +1020,7 @@ def collect_inputs(
             dep_info.transitive_proc_macro_data,
         ] + toolchain_files + ([] if experimental_use_cc_common_link or not is_linking_action else [
             runtime_libs,
-        ]) + ([linker_depset] if is_linking_action and not experimental_use_cc_common_link else []),
+        ]) + ([linker_depset] if needs_external_linker and not experimental_use_cc_common_link else []),
     )
 
     # Register linkstamps when linking with rustc (when linking with
@@ -1587,10 +1591,11 @@ def construct_arguments(
             )
             dsymutil_files = toolchain.dsymutil_files
 
-        # Rust's built-in linker can handle linking wasm files. We don't want to attempt to use the cc
-        # linker since it won't understand.
+        # Rust's built-in linker can handle linking wasm files, and rustc creates
+        # staticlib archives with LLVM's built-in archiver without invoking an
+        # external linker.
         compilation_mode = ctx.var["COMPILATION_MODE"]
-        if toolchain.target_arch not in ("wasm32", "wasm64"):
+        if toolchain.target_arch not in ("wasm32", "wasm64") and (crate_info.type != "staticlib" or add_flags_for_binary):
             if output_dir:
                 use_pic = should_use_pic(
                     cc_toolchain = cc_toolchain,
