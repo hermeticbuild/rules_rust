@@ -1158,13 +1158,64 @@ def _extract_allowed_unstable_features_from_flags(rust_flags, all_allowed_unstab
             other_flags.append(flag)
     return other_flags
 
-def _has_unmapped_expansion(value, expanded, output_root):
-    return "$(" in value and (_has_configured_path(expanded, output_root) or has_location_expansion([value]))
-
 def _has_configured_token(tokens, output_root):
     # Files follow the action's layout. A Make variable next to a location
     # can still leave a configured path in a literal part of the same value.
     return any([type(t) == "string" and _has_configured_path(t, output_root) for t in tokens])
+
+def _has_stable_stamp(value):
+    # BazelWorkspaceStatusModule.isStableKey also accepts arbitrary STABLE_
+    # keys. The first space separates a status key from its value.
+    if "{BUILD_USER}" in value or "{BUILD_HOST}" in value or "{BUILD_EMBED_LABEL}" in value:
+        return True
+    for tail in value.split("{STABLE_")[1:]:
+        key, close, _ = tail.partition("}")
+        if close and " " not in key:
+            return True
+    return False
+
+# Keep the original environment and disable mapping for this compilation
+# (Rustc and RustcMetadata) if a location cannot be bound to a declared File,
+# or if a generated location shares a variable with either of these cases:
+# - A possible stable stamp when stamping is enabled. The resolver replaces
+#   the whole value, including the configured path. Volatile stamps and
+#   stable stamps in other variables are safe.
+# - A newline in the key or value, or a value ending in CR or one or more
+#   backslashes. The --env-file reader would change the record even with
+#   mapping off.
+#
+# An absent stable key still triggers the fallback because analysis cannot
+# inspect the workspace status file.
+def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
+    """Return generated location tokens by key, or None to keep configured paths."""
+    locations = {}
+    expander = None
+    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+    for key, value in crate_info.rustc_env.items():
+        if "$(" not in value:
+            continue
+        expanded = env[key]
+        if not has_location_expansion([value]):
+            # Only the winning value matters for plain Make variables.
+            if _has_configured_path(expanded, output_root):
+                return None
+            continue
+        if expander == None:
+            data = depset(direct = getattr(attr, "data", []), transitive = [crate_info.compile_data_targets]).to_list()
+            expander = location_expansion.make(ctx, data)
+        tokens = expander.tokens(value)
+        if tokens == None or (_has_configured_token(tokens, output_root) and _has_configured_path(expanded, output_root)):
+            return None
+
+        # Source paths need no mapping. A later setting may also have won.
+        if not location_expansion.matches_generated_value(tokens, expanded):
+            continue
+        if "\n" in key or "\n" in expanded or expanded.endswith(("\\", "\r")):
+            return None
+        if stamp and _has_stable_stamp(expanded):
+            return None
+        locations[key] = tokens
+    return locations
 
 def _args_map_bin_dir(file):
     """Extract `bazel-out/<config>/bin` from a File whose path lives in the configuration's bin directory.
@@ -1920,7 +1971,7 @@ def construct_arguments(
         rustc_path = rustc_path,
         rustc_flags = rustc_flags,
         extra_rustc_flags = rust_flags_args,
-        supports_path_mapping = not unmapped_location,
+        flags_support_path_mapping = not unmapped_location,
         all = all_args,
     )
 
@@ -2578,30 +2629,38 @@ def rustc_compile(
             expand_directories = False,
         )
 
-        # Opt the full and hollow rlibs in together. Bazel cannot rewrite
-        # paths embedded in environment or flag files.
-        execution_requirements = {}
-        output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+        # Opt the full and hollow rlibs in together. Pre-expanded environments
+        # and paths inside user or build-script files cannot be rebound here.
+        locations = None
         if (allow_path_mapping and
             not embeds_paths and
             not dep_info.proc_macros_require_configured_paths and
-            args.supports_path_mapping and
+            args.flags_support_path_mapping and
             not has_generated_rustc_flags(collected_extra_flags, rust_toolchain) and
-            not build_env_files and
-            not build_flags_files and
             not skip_expanding_rustc_env and
-            not any([
-                _has_unmapped_expansion(value, env[key], output_root)
-                for key, value in crate_info.rustc_env.items()
-            ])):
-            execution_requirements["supports-path-mapping"] = ""
+            not build_env_files and
+            not build_flags_files):
+            locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
+        execution_requirements = {"supports-path-mapping": ""} if locations != None else {}
+
+        # The stamp resolver and public CrateInfo keep their configured
+        # strings. Only the compiler reads values in its own layout.
+        env_args = []
+        if locations:
+            values = ctx.actions.args()
+            values.set_param_file_format("multiline")
+            values.use_param_file("%s", use_always = True)
+            for key, tokens in locations.items():
+                values.add_joined([key + "="] + tokens, join_with = "", expand_directories = False)
+                env.pop(key)
+            env_args = ["--env-file", values]
 
         ctx.actions.run(
             executable = process_wrapper,
             inputs = depset(transitive = [compile_inputs, args.dsymutil_files]),
             outputs = action_outputs,
             env = env,
-            arguments = args.all,
+            arguments = env_args + args.all,
             mnemonic = mnemonic,
             progress_message = progress_message or "Compiling Rust {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
@@ -2614,7 +2673,7 @@ def rustc_compile(
                 inputs = compile_inputs_metadata,
                 outputs = [build_metadata] + [x for x in [rustc_rmeta_output] if x],
                 env = env,
-                arguments = args_metadata.all,
+                arguments = env_args + args_metadata.all,
                 mnemonic = metadata_mnemonic,
                 progress_message = metadata_progress_message or "Compiling Rust metadata {} %{{label}} ({})".format(crate_info.type, metadata_mnemonic),
                 toolchain = toolchain,
@@ -2634,7 +2693,6 @@ def rustc_compile(
             progress_message = progress_message or "Compiling Rust (without process_wrapper) {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     cco_args = {}
