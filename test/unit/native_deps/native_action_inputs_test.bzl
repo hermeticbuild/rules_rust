@@ -13,6 +13,7 @@ load(
 load(
     "//test/unit:common.bzl",
     "assert_action_mnemonic",
+    "assert_argv_contains",
     "assert_list_contains_adjacent_elements",
     "assert_list_contains_adjacent_elements_not",
 )
@@ -33,6 +34,13 @@ def _native_action_inputs_present_test_impl(ctx):
             inputs = inputs,
         ),
     )
+
+    if "--crate-type=cdylib" in action.argv and ctx.target_platform_has_constraint(
+        ctx.attr._macos_constraint[platform_common.ConstraintValueInfo],
+    ):
+        # The default Mach-O install name includes the compiler's output path.
+        library = tut[DefaultInfo].files.to_list()[0]
+        assert_argv_contains(env, action, "--out-dir=" + library.dirname)
 
     if "--crate-type=staticlib" in action.argv:
         archive = tut[DefaultInfo].files.to_list()[0]
@@ -93,19 +101,22 @@ def _has_action_input(name, inputs):
             return True
     return False
 
+_NATIVE_INPUT_ATTRS = {
+    "_macos_constraint": attr.label(default = Label("@platforms//os:macos")),
+    "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
+}
 native_action_inputs_present_test = analysistest.make(
     _native_action_inputs_present_test_impl,
-    attrs = {
-        "_macos_constraint": attr.label(default = Label("@platforms//os:macos")),
-        "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
-    },
+    attrs = _NATIVE_INPUT_ATTRS,
+)
+_cdylib_action_inputs_test = analysistest.make(
+    _native_action_inputs_present_test_impl,
+    attrs = _NATIVE_INPUT_ATTRS,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
 )
 native_action_inputs_not_present_test = analysistest.make(
     _native_action_inputs_not_present_test_impl,
-    attrs = {
-        "_macos_constraint": attr.label(default = Label("@platforms//os:macos")),
-        "_windows_constraint": attr.label(default = Label("@platforms//os:windows")),
-    },
+    attrs = _NATIVE_INPUT_ATTRS,
 )
 
 def _native_action_inputs_test():
@@ -160,7 +171,7 @@ def _native_action_inputs_test():
         target_under_test = ":foo_bin",
     )
 
-    native_action_inputs_present_test(
+    _cdylib_action_inputs_test(
         name = "native_action_inputs_dylib_test",
         target_under_test = ":foo_dylib",
     )
