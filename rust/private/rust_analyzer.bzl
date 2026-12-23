@@ -125,11 +125,28 @@ def _rust_analyzer_aspect_impl(target, ctx):
     # `consolidate_crate_specs` merges X's spec with ours. End result: one
     # rust-analyzer crate with the union of deps and the test target's
     # build label.
-    _accumulate_rust_analyzer_info(dep_infos, labels_to_rais, getattr(ctx.rule.attr, "crate", None))
-    _accumulate_rust_analyzer_info(dep_infos, labels_to_rais, getattr(ctx.rule.attr, "actual", None))
+    forwarded_crates = [getattr(ctx.rule.attr, attr, None) for attr in ["crate", "actual"]]
+    _accumulate_rust_analyzer_infos(dep_infos, labels_to_rais, forwarded_crates)
+
+    # Forward generated inputs along the same edges as the specs that reference them.
+    generated_src_sets = []
+    for deps in [
+        getattr(ctx.rule.attr, "srcs", []),
+        getattr(ctx.rule.attr, "compile_data", []),
+        getattr(ctx.rule.attr, "deps", []),
+        getattr(ctx.rule.attr, "proc_macro_deps", []),
+        forwarded_crates,
+    ]:
+        for dep in deps:
+            if dep != None and OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "rust_generated_srcs"):
+                generated_src_sets.append(dep[OutputGroupInfo].rust_generated_srcs)
+    rust_generated_srcs = depset(transitive = generated_src_sets)
 
     if CrateGroupInfo in target:
-        return [RustAnalyzerGroupInfo(deps = dep_infos)]
+        return [
+            RustAnalyzerGroupInfo(deps = dep_infos),
+            OutputGroupInfo(rust_generated_srcs = rust_generated_srcs),
+        ]
     elif CrateInfo in target:
         crate_info = target[CrateInfo]
     elif TestCrateInfo in target:
@@ -148,12 +165,6 @@ def _rust_analyzer_aspect_impl(target, ctx):
     proc_macro_dylib = find_proc_macro_dylib(toolchain, target)
     proc_macro_dylibs = [proc_macro_dylib] if proc_macro_dylib else None
     build_info_out_dirs = [build_info.out_dir] if build_info != None and build_info.out_dir != None else None
-
-    rust_generated_srcs = []
-    for attr in ["srcs", "deps", "proc_macro_deps"]:
-        for dep in getattr(ctx.rule.attr, attr, []):
-            if OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "rust_generated_srcs"):
-                rust_generated_srcs.append(dep[OutputGroupInfo].rust_generated_srcs)
 
     rust_analyzer_info = write_rust_analyzer_spec_file(ctx, ctx.rule.attr, ctx.label, RustAnalyzerInfo(
         aliases = aliases,
@@ -174,7 +185,7 @@ def _rust_analyzer_aspect_impl(target, ctx):
             rust_analyzer_crate_spec = rust_analyzer_info.crate_specs,
             rust_analyzer_proc_macro_dylib = rust_analyzer_info.proc_macro_dylibs,
             rust_analyzer_src = rust_analyzer_info.build_info_out_dirs,
-            rust_generated_srcs = depset(transitive = rust_generated_srcs),
+            rust_generated_srcs = rust_generated_srcs,
         ),
     ]
 
@@ -517,7 +528,12 @@ def _rust_analyzer_detect_sysroot_impl(ctx):
         content = json.encode_indent(toolchain_info, indent = " " * 4),
     )
 
-    return [DefaultInfo(files = depset([output]))]
+    # rust-analyzer must resolve gen_rust_project_lib's include_str! without building the library.
+    files = depset([output])
+    return [
+        DefaultInfo(files = files),
+        OutputGroupInfo(rust_generated_srcs = files),
+    ]
 
 rust_analyzer_detect_sysroot = rule(
     implementation = _rust_analyzer_detect_sysroot_impl,
