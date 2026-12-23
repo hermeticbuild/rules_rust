@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load(":generated_srcs_test.bzl", "generated_srcs_analysis_test_suite", "rust_generated_src")
 
@@ -7,13 +8,29 @@ rust_generated_src(
     content = "pub fn forty_two() -> i32 { 42 }\n",
 )
 
+alias(
+    name = "toolchain_json",
+    actual = "@rules_rust//rust/private:rust_analyzer_detect_sysroot",
+)
+
+write_file(
+    name = "unrelated",
+    out = "unrelated.txt",
+    content = ["ordinary compile data"],
+)
+
 rust_library(
     name = "generated_srcs",
     srcs = [
         "lib.rs",
         ":generated_rs",
     ],
+    compile_data = [
+        ":toolchain_json",
+        ":unrelated",
+    ],
     edition = "2021",
+    rustc_env = {"RUST_ANALYZER_TOOLCHAIN_JSON": "$(execpath :toolchain_json)"},
 )
 
 rust_test(
