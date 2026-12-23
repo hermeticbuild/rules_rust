@@ -168,9 +168,7 @@ def _location_expansion_test():
             target_under_test = ":env_" + case,
         )
 
-    # Same shape as `mylibrary_env` but built through `rust_test`, which
-    # takes a different `crate_info.rustc_env` code path — see
-    # `mytest_env.rs` for the details of why PR #4117 doesn't cover it.
+    # Keep test-authored locations available to the same expansion as libraries.
     rust_test(
         name = "mytest_env",
         srcs = ["mytest_env.rs"],

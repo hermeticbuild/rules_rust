@@ -57,8 +57,9 @@ environment variables with `%{path:...}`. Starting with `rules_cc` 0.2.19,
 on Bazel versions that support path markers.
 
 With `--experimental_output_paths=strip`, Bazel can map paths when compiling
-Rust libraries. Libraries with generated or staged crate roots keep distinct
-crate identities across configurations, which can limit cache reuse.
+Rust libraries and test binaries. Libraries with generated or staged crate
+roots keep distinct crate identities across configurations, which can
+limit cache reuse.
 
 In `rustc_flags`, Bazel can map declared inputs referenced by
 `$(execpath :target)`, `$(location :target)` and their plural forms.
@@ -68,14 +69,22 @@ contains a configured path such as `@bazel-out/<config>/bin/inner.args`,
 pass `@$(execpath :inner)` directly in `rustc_flags` instead.
 
 In `rustc_env`, use the same location expressions to reference declared
-inputs. For eligible libraries, the compiler wrapper receives values
+inputs. For eligible compilations, the compiler wrapper receives values
 containing generated paths through its existing `--env-file` argument,
 even when mapping is off. Custom launchers that inspect their own
 environment must account for these values arriving in the file.
 `CrateInfo.rustc_env` keeps the configured strings.
 
-Both library compilations keep their configured paths and original
-environment in the following cases.
+For `rust_test(crate = ...)`, inherited `rustc_env` locations have already
+been expanded by the original crate. A configured path in an inherited
+value keeps the test compilation configured. The test can supply its own
+location in `rustc_env` using an input it already has. Tests also respect
+the wrapped crate's `no-rust-path-mapping` opt-out. A tagged linked library
+or a custom forwarder missing `DepInfo.requires_configured_runtime` can
+keep the test configured too. Test execution is unchanged.
+
+Compiler actions keep their configured paths and original environment
+in the following cases.
 
 - A flag or environment location cannot be matched to a declared file.
 - A Cargo build script or custom `BuildInfo` producer supplies a file without a
