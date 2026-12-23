@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
 
 package(default_visibility = ["//test:__subpackages__"])
@@ -13,8 +14,16 @@ cc_binary(
     linkshared = True,
 )
 
+copy_file(
+    name = "interface",
+    src = "runtime/libmacro.so",
+    out = "libmacro_interface.so",
+    allow_symlink = True,
+)
+
 cc_import(
     name = "shared",
+    interface_library = "libmacro_interface.so",
     shared_library = "runtime/libmacro.so",
 )
 
