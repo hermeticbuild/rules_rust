@@ -17,7 +17,7 @@
 load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
 load("//rust/private:common.bzl", "rust_common")
 load("//rust/private:providers.bzl", "LintsInfo")
-load("//rust/private:rustc.bzl", "collect_deps", "collect_inputs", "construct_arguments", "get_cc_toolchain_runtime_libs")
+load("//rust/private:rustc.bzl", "bind_cargo_search_paths", "collect_deps", "collect_inputs", "construct_arguments", "get_cc_toolchain_runtime_libs")
 load("//rust/private:rustdoc_toolchain.bzl", "find_rustdoc")
 load(
     "//rust/private:utils.bzl",
@@ -178,6 +178,7 @@ def rustdoc_compile_action(
 
     # Create the combined inputs including HTML customization files
     all_inputs = depset([crate_info.output], transitive = [compile_inputs, depset(html_input_files), args.dsymutil_files])
+    bind_cargo_search_paths(args, all_inputs)
 
     return struct(
         executable = rust_toolchain.process_wrapper,

@@ -81,6 +81,7 @@ fn run_buildrs() -> Result<(), String> {
         compile_flags_file,
         link_flags_file,
         link_search_paths_file,
+        directive_path_roots,
         cdylib_link_flags_file,
         bin_link_flags_file,
         output_dep_env_path,
@@ -267,6 +268,7 @@ fn run_buildrs() -> Result<(), String> {
         &buildrs_outputs,
         &exec_root.to_string_lossy(),
         &out_dir,
+        &directive_path_roots,
     );
 
     write(&compile_flags_file, compile_flags.as_bytes())
@@ -432,6 +434,7 @@ struct Args {
     compile_flags_file: String,
     link_flags_file: String,
     link_search_paths_file: String,
+    directive_path_roots: Vec<String>,
     cdylib_link_flags_file: String,
     bin_link_flags_file: String,
     output_dep_env_path: String,
@@ -458,6 +461,7 @@ impl Args {
             Err("Argument `link_flags_file` not provided".to_owned());
         let mut link_search_paths_file: Result<String, String> =
             Err("Argument `link_search_paths_file` not provided".to_owned());
+        let mut directive_path_roots = Vec::new();
         let mut cdylib_link_flags_file: Result<String, String> =
             Err("Argument `cdylib_link_flags_file` not provided".to_owned());
         let mut bin_link_flags_file: Result<String, String> =
@@ -487,6 +491,8 @@ impl Args {
                 link_flags_file = Ok(arg.split_off("--link_flags=".len()));
             } else if arg.starts_with("--link_search_paths=") {
                 link_search_paths_file = Ok(arg.split_off("--link_search_paths=".len()));
+            } else if arg.starts_with("--directive_path_root=") {
+                directive_path_roots.push(arg.split_off("--directive_path_root=".len()));
             } else if arg.starts_with("--cdylib_link_flags=") {
                 cdylib_link_flags_file = Ok(arg.split_off("--cdylib_link_flags=".len()));
             } else if arg.starts_with("--bin_link_flags=") {
@@ -518,6 +524,7 @@ impl Args {
             compile_flags_file: compile_flags_file.unwrap(),
             link_flags_file: link_flags_file.unwrap(),
             link_search_paths_file: link_search_paths_file.unwrap(),
+            directive_path_roots,
             cdylib_link_flags_file: cdylib_link_flags_file.unwrap(),
             bin_link_flags_file: bin_link_flags_file.unwrap(),
             output_dep_env_path: output_dep_env_path.unwrap(),
