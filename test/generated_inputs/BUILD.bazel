@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
-load(":input_from_different_cfg.bzl", "input_from_different_cfg")
+load(":input_from_different_cfg.bzl", "generated_identity_test", "input_from_different_cfg", "library_in_different_cfg")
 
 write_file(
     name = "gen_src",
@@ -178,6 +178,78 @@ rust_test(
 bool_flag(
     name = "change_cfg",
     build_setting_default = False,
+)
+
+# Both configurations generate identical sources. Their statics must remain
+# independent when the two copies of the crate are linked into one test.
+write_file(
+    name = "counter_src",
+    out = "counter.rs",
+    content = """
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub fn next() -> u8 {
+    static COUNT: AtomicU8 = AtomicU8::new(0);
+    COUNT.fetch_add(1, Ordering::Relaxed)
+}
+""".splitlines(),
+    newline = "unix",
+)
+
+rust_library(
+    name = "counter",
+    srcs = ["counter_src"],
+    edition = "2018",
+    tags = ["norustfmt"],
+)
+
+rust_library(
+    name = "other_counter",
+    srcs = ["other_counter.rs"],
+    edition = "2018",
+    deps = ["counter"],
+)
+
+library_in_different_cfg(
+    name = "other_counter_in_different_cfg",
+    lib = "other_counter",
+)
+
+rust_test(
+    name = "counter_test",
+    srcs = ["counter_test.rs"],
+    edition = "2018",
+    deps = [
+        "counter",
+        "other_counter_in_different_cfg",
+    ],
+)
+
+generated_identity_test(
+    name = "counter_identity_test",
+    target_under_test = "counter",
+)
+
+library_in_different_cfg(
+    name = "first_counter",
+    lib = "counter",
+    variant = 1,
+)
+
+library_in_different_cfg(
+    name = "second_counter",
+    lib = "other_counter",
+    variant = 2,
+)
+
+rust_test(
+    name = "variant_counter_test",
+    srcs = ["counter_test.rs"],
+    edition = "2018",
+    deps = [
+        "first_counter",
+        "second_counter",
+    ],
 )
 
 rust_test(
