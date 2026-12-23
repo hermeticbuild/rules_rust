@@ -1215,12 +1215,18 @@ def can_defer_env(key, value, stamp):
         return False
     return not (stamp and _has_stable_stamp(value))
 
-def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
+def _rustc_env_locations(ctx, attr, crate_info, env, stamp, data_paths):
     """Return generated location tokens by key, or None to keep configured paths."""
     locations = {}
     expander = None
     output_root = ctx.bin_dir.path.partition("/")[0] + "/"
     for key, value in crate_info.rustc_env.items():
+        # An inherited location has lost its label. Only the declaring
+        # crate knows which file it names, so keep its configured path.
+        if crate_info.wrapped_crate_type and key not in attr.rustc_env:
+            if _has_configured_path(env[key], output_root):
+                return None
+            continue
         if "$(" not in value:
             continue
         expanded = env[key]
@@ -1230,8 +1236,7 @@ def _rustc_env_locations(ctx, attr, crate_info, env, stamp):
                 return None
             continue
         if expander == None:
-            data = depset(direct = getattr(attr, "data", []), transitive = [crate_info.compile_data_targets]).to_list()
-            expander = location_expansion.make(ctx, data)
+            expander = location_expansion.make(ctx, data_paths)
         tokens = expander.tokens(value)
         if tokens == None or (_has_configured_token(tokens, output_root) and _has_configured_path(expanded, output_root)):
             return None
@@ -1923,9 +1928,15 @@ def construct_arguments(
     if skip_expanding_rustc_env:
         env.update(crate_info.rustc_env)
     else:
+        # rust_test(crate = ...) inherits already expanded values. Expand
+        # only test-authored overrides in the test's label context.
+        rustc_env = crate_info.rustc_env
+        if crate_info.wrapped_crate_type:
+            env.update(rustc_env)
+            rustc_env = attr.rustc_env
         env.update(expand_dict_value_locations(
             ctx,
-            crate_info.rustc_env,
+            rustc_env,
             data_paths,
             {},
         ))
@@ -2062,6 +2073,7 @@ def construct_arguments(
 
     args = struct(
         process_wrapper_flags = process_wrapper_flags,
+        data_paths = data_paths,
         cargo_roots = cargo_roots,
         cargo_env_roots = cargo_env_roots,
         dsymutil_files = dsymutil_files,
@@ -2779,7 +2791,7 @@ def rustc_compile(
         not skip_expanding_rustc_env and
         not lint_files and
         all([can_defer_env(key, env[key], stamp) for key in link_env_sources])):
-        locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
+        locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp, args.data_paths)
 
     # The bootstrap launcher builds process_wrapper itself. It cannot read
     # --env-file, so keep configured paths when a value needs that transport.
