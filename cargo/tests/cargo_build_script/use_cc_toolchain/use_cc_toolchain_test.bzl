@@ -1,10 +1,7 @@
-"""Analysis tests for the `use_cc_toolchain` attribute of `cargo_build_script`.
-
-Only the disabled paths are exercised; the enabled paths are already covered by
-the pre-existing `cc_args_and_env` suite.
-"""
+"""Tests for the `use_cc_toolchain` attribute of `cargo_build_script`."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//cargo:defs.bzl", "cargo_build_script")
 
 _USE_CC_TOOLCHAIN_FLAG = str(Label("//cargo/settings:use_cc_toolchain"))
@@ -41,7 +38,7 @@ _cc_toolchain_absent_with_flag_enabled_test = analysistest.make(
 )
 
 def use_cc_toolchain_test_suite(name):
-    """Instantiates analysis tests covering `cargo_build_script.use_cc_toolchain`.
+    """Instantiates tests covering `cargo_build_script.use_cc_toolchain`.
 
     Args:
         name (str): The name of the test suite.
@@ -59,6 +56,11 @@ def use_cc_toolchain_test_suite(name):
         srcs = ["build.rs"],
         use_cc_toolchain = False,
         tags = ["manual"],
+    )
+
+    build_test(
+        name = "native_tool_paths_test",
+        targets = [":build_script_default"],
     )
 
     # Attribute unset (`-1`) + flag flipped off => no toolchain.
@@ -80,6 +82,7 @@ def use_cc_toolchain_test_suite(name):
     native.test_suite(
         name = name,
         tests = [
+            ":native_tool_paths_test",
             ":default_attr_follows_disabled_flag_test",
             ":disabled_attr_matches_disabled_flag_test",
             ":disabled_attr_overrides_enabled_flag_test",
