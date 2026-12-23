@@ -1,0 +1,57 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("//rust:defs.bzl", "rust_library", "rust_proc_macro", "rust_test")
+
+write_file(
+    name = "anchor",
+    out = "anchor.rs",
+    content = ["pub const PATH: &str = file!();"],
+)
+
+write_file(
+    name = "payload",
+    out = "answer.txt",
+    content = ["42"],
+)
+
+# The helper captures the path at compile time. The macro opens it later,
+# while rustc is compiling each of the two consumers below.
+rust_library(
+    name = "helper",
+    srcs = [":anchor"],
+    data = [":payload"],
+    edition = "2021",
+    tags = ["no-rust-path-mapping"],
+)
+
+rust_proc_macro(
+    name = "read_payload",
+    srcs = ["read_payload.rs"],
+    edition = "2021",
+    deps = [":helper"],
+)
+
+rust_library(
+    name = "facade",
+    srcs = ["facade.rs"],
+    edition = "2021",
+    proc_macro_deps = [":read_payload"],
+)
+
+rust_library(
+    name = "reader",
+    srcs = ["reader.rs"],
+    edition = "2021",
+    deps = [":facade"],
+)
+
+# Exercise the same re-export in a library eligible for mapping and a test
+# binary with configured paths. The helper must work with both.
+rust_test(
+    name = "embedded_path_test",
+    srcs = ["embedded_path_test.rs"],
+    edition = "2021",
+    deps = [
+        ":facade",
+        ":reader",
+    ],
+)

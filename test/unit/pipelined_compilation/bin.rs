@@ -1,5 +1,5 @@
 use second::fun;
 
 fn main() {
-    fun()
+    assert_eq!(fun(), 4);
 }

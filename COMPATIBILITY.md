@@ -45,6 +45,15 @@ or a build with the [workspace status fix](https://github.com/bazelbuild/bazel/p
 backported, such as patched 9.3.3. Otherwise Bazel can mistake the status
 filename for a configuration directory and fail to stage the action inputs.
 
+With `--experimental_output_paths=strip`, Rust libraries can reuse compiler
+outputs across configurations. Libraries with generated or staged crate
+roots, location expressions, or environment or flag files keep their
+configured paths.
+
+Path mapping does not support `$(BINDIR)` or `$(GENDIR)` in `rustc_flags` or
+`rustc_env`. Use `$(execpath :target)` or `$(location :target)` to refer to
+a declared input.
+
 Support for the current Bazel rolling release is on the best effort basis. If
 the CI build of `rules_rust` against the current Bazel rolling release is green,
 it has to stay green. If the build is already red (because the new Bazel rolling

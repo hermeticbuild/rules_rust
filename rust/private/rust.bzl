@@ -253,6 +253,10 @@ def _rust_library_common(ctx, crate_type):
         ctx = ctx,
         attr = ctx.attr,
         toolchain = toolchain,
+        # An input can collide with just one of the full and hollow rlib
+        # outputs, so Bazel may map only one action. A generated or staged
+        # crate root would then give rustc two different source paths.
+        allow_path_mapping = crate_type in ("lib", "rlib") and crate_root.is_source,
         output_hash = output_hash,
         crate_info_dict = dict(
             name = crate_name,
