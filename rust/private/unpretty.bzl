@@ -9,7 +9,7 @@ load(
 )
 load(
     "//rust/private:rustc.bzl",
-    "bind_cargo_search_paths",
+    "bind_cargo_paths",
     "collect_deps",
     "collect_inputs",
     "construct_arguments",
@@ -204,12 +204,13 @@ def _rust_unpretty_aspect_impl(target, ctx):
             out_dir = out_dir,
             build_env_files = build_env_files,
             build_flags_files = build_flags_files,
+            build_info = build_info,
             emit = ["metadata"],
             skip_expanding_rustc_env = True,
         )
 
         args.process_wrapper_flags.add("--stdout-file", unpretty_out)
-        bind_cargo_search_paths(args, compile_inputs)
+        bind_cargo_paths(args, compile_inputs, [unpretty_out], [toolchain.process_wrapper])
 
         # Expand all macros and dump the source to stdout.
         # Tracking issue: https://github.com/rust-lang/rust/issues/43364
