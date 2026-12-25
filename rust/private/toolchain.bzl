@@ -4,7 +4,8 @@ Toolchain rules for Rust.
 """
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
-load("@rules_cc//cc:find_cc_toolchain.bzl", "use_cc_toolchain")
+load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
+load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_TYPE", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:cc_shared_library_hint_info.bzl", "CcSharedLibraryHintInfo")
@@ -374,6 +375,37 @@ def _expand_flags(ctx, attr_name, targets, make_variables):
         expanded_flags.append(flag)
     return expanded_flags
 
+def _fdo_version_check(ctx, cc_toolchain, features, sysroot):
+    # Different LLVM majors can link successfully but disagree on the layout
+    # of profile records and crash when the runtime flushes them at exit.
+    # Register once per toolchain. Only profiled Rust actions need this file.
+    if not cc_toolchain or "clang" not in cc_toolchain.compiler or not cc_common.action_is_enabled(
+        feature_configuration = features,
+        action_name = ACTION_NAMES.c_compile,
+    ):
+        return None
+    clang = cc_common.get_tool_for_action(feature_configuration = features, action_name = ACTION_NAMES.c_compile)
+    check = ctx.actions.declare_file(ctx.label.name + ".fdo-llvm-version")
+    ctx.actions.run_shell(
+        mnemonic = "RustFdoVersionCheck",
+        inputs = depset(transitive = [sysroot.tree_files, cc_toolchain.all_files]),
+        outputs = [check],
+        arguments = [sysroot.rustc.path, clang, check.path],
+        command = """\
+set -eu
+rustc=$("$1" -vV)
+llvm=${rustc##*LLVM version: }
+clang=$("$2" -dumpversion)
+if [ "$llvm" = "$rustc" ] || [ "${llvm%%.*}" != "${clang%%.*}" ]; then
+    echo "Rust FDO requires matching LLVM majors (rustc LLVM $llvm, Clang $clang)" >&2
+    exit 1
+fi
+echo "$llvm $clang" > "$3"
+""",
+        toolchain = CC_TOOLCHAIN_TYPE,
+    )
+    return check
+
 def _rust_toolchain_impl(ctx):
     """The rust_toolchain implementation
 
@@ -610,6 +642,7 @@ def _rust_toolchain_impl(ctx):
     version_semver = semver(ctx.attr.version) if _is_semver_string(ctx.attr.version) else None
 
     toolchain = platform_common.ToolchainInfo(
+        _fdo_version_check = _fdo_version_check(ctx, cc_toolchain, feature_configuration, sysroot) if exec_triple.system in ("macos", "linux") else None,
         all_files = all_files,
         support_files = support_files,
         binary_ext = ctx.attr.binary_ext,

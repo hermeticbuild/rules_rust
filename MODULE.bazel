@@ -14,24 +14,17 @@ bazel_dep(name = "bazel_features", version = "1.50.0")
 bazel_dep(name = "bazel_skylib", version = "1.8.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "28.3", repo_name = "com_google_protobuf")
-bazel_dep(name = "rules_cc", version = "0.2.9")
-
-# Backport rules_cc commit 4591082affa5a63f4f06942e14ea69984bb68ed0
-# until a release contains the PIC backend fix needed by the LTO tests.
-# Overrides apply only when rules_rust is the root module.
-single_version_override(
-    module_name = "rules_cc",
-    patch_strip = 1,
-    patches = ["//test/unit/lto:rules_cc_pic_shared_backends.patch"],
-    version = "0.2.22",
-)
-
+bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
 bazel_dep(name = "rules_python", version = "1.6.3")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "apple_support", version = "1.24.1")
-bazel_dep(name = "llvm", version = "0.8.4")
+bazel_dep(name = "llvm", version = "0.8.27")
+
+rust_cc_compat = use_repo_rule("//rust/private:cc_compat.bzl", "rust_cc_compat")
+
+rust_cc_compat(name = "rust_cc_compat")
 
 osx = use_extension("@llvm//extensions:osx.bzl", "osx")
 use_repo(osx, "macos_sdk")
