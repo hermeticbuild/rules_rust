@@ -3095,7 +3095,7 @@ def rustc_compile(
                         continue
                     if lib.dynamic_library:
                         runtimes.append(lib.dynamic_library)
-                    if _dylib_requires_configured_paths(lib, ctx.bin_dir):
+                    if _dylib_requires_configured_paths(lib, ctx.bin_dir, for_runtime = True):
                         requires_configured_runtime = True
             crate_info_dict["data"] = depset(runtimes, transitive = [crate_info.data])
 
@@ -3436,18 +3436,20 @@ def _link_inputs_support_mapping(ctx, linker_inputs):
         for flag in linker_input.user_link_flags:
             if output_root in flag.replace("\\", "/"):
                 return False
-        if any([_is_dylib(lib) for lib in linker_input.libraries]):
-            return False
+
+        for lib in linker_input.libraries:
+            if _is_dylib(lib) and _dylib_requires_configured_paths(lib, ctx.bin_dir):
+                return False
     return True
 
-def _dylib_requires_configured_paths(lib, output_root):
+def _dylib_requires_configured_paths(lib, output_root, *, for_runtime = False):
     runtime = lib.dynamic_library or lib.interface_library
 
     # alwayslink passes the full path to the linker. Without a SONAME,
     # ELF linkers can record that path in DT_NEEDED. Source paths stay
     # valid when the consumer maps its inputs.
     if lib.alwayslink:
-        return runtime and not runtime.is_source
+        return not for_runtime or (runtime and not runtime.is_source)
 
     # A relative RPATH can embed a configuration name across output roots.
     return runtime and not runtime.is_source and runtime.root != output_root
