@@ -50,13 +50,12 @@ portable_link_flags_probe = rule(
 def _symlink_probe_impl(ctx):
     lib_artifact = ctx.actions.declare_file(ctx.attr.lib_basename)
     ctx.actions.write(lib_artifact, "", is_executable = False)
-    crate_output = ctx.actions.declare_file("crate.rlib")
-    ctx.actions.write(crate_output, "", is_executable = False)
-    symlink = symlink_for_ambiguous_lib(
-        ctx.actions,
+    symlink, _ = symlink_for_ambiguous_lib(
+        ctx,
         toolchain = struct(target_abi = ctx.attr.target_abi),
-        crate_info = struct(output = crate_output),
         lib = lib_artifact,
+        reserved_names = {},
+        index = 0,
     )
 
     return [
