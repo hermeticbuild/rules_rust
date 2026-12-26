@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen_library")
 
@@ -23,6 +25,43 @@ rust_binary(
 rust_test(
     name = "simple_test",
     crate = ":simple_example",
+)
+
+write_file(
+    name = "config_header",
+    out = "config.h",
+    content = ["#define CONFIG_VALUE 42"],
+)
+
+cc_library(
+    name = "config",
+    hdrs = [
+        "config.h",
+        "config_wrapper.h",
+    ],
+    data = ["config.h"],
+    defines = ["CONFIG_HEADER=$(execpath config.h)"],
+)
+
+rust_bindgen_library(
+    name = "config_bindgen",
+    cc_lib = "config",
+    # Propagated defines must still come after user flags.
+    clang_flags = [
+        "-UCONFIG_HEADER",
+        "-iquote",
+        ".",
+    ],
+    edition = "2021",
+    header = "config_wrapper.h",
+    merge_cc_lib_objects_into_rlib = False,
+)
+
+rust_test(
+    name = "config_test",
+    srcs = ["config_test.rs"],
+    edition = "2021",
+    deps = ["config_bindgen"],
 )
 
 rust_bindgen_library(
