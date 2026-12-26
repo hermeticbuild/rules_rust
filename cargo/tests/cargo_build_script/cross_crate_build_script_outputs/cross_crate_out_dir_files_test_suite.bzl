@@ -8,6 +8,7 @@ load("//rust:defs.bzl", "rust_binary", "rust_library")
 load(
     "//test/unit:common.bzl",
     "assert_action_mnemonic",
+    "get_bin_dir_from_action",
 )
 
 def _transitive_out_dir_subst_test_impl(ctx):
@@ -19,7 +20,8 @@ def _transitive_out_dir_subst_test_impl(ctx):
     assert_action_mnemonic(env, action, "Rustc")
 
     argv = action.argv
-    inputs = {f.basename: f.path for f in action.inputs.to_list()}
+    bin_dir = get_bin_dir_from_action(action)
+    inputs = {f.basename: bin_dir + "/" + f.short_path for f in action.inputs.to_list()}
     asserts.equals(env, inputs["bin_link_build_script.out_dir"], argv[argv.index("--out-dir") + 1])
     bindings = [argv[i + 1:i + 3] for i, arg in enumerate(argv) if arg == "--arg-file-out-dir"]
     asserts.equals(env, [[inputs["lib_build_script.linksearchpaths"], inputs["lib_build_script.out_dir"]]], bindings)

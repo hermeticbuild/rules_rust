@@ -1486,9 +1486,11 @@ def construct_arguments(
     # collect_inputs appends the script's env file after any rustc_env_files.
     # Only the script file has a portability guarantee. An earlier user file
     # can still supply keys that the script did not override.
-    flags_support_path_mapping = not build_env_files or (
+    # Binary-scoped link arguments also come directly from this script,
+    # separately from the shared flag files checked below.
+    flags_support_path_mapping = not (build_env_files or bin_link_flags) or (
         getattr(build_info, "directive_paths_are_portable", False) and
-        build_env_files == [build_info.rustc_env]
+        (not build_env_files or build_env_files == [build_info.rustc_env])
     )
 
     # Only link searches and cdylib arguments cross crate boundaries. Resolve
@@ -1509,7 +1511,7 @@ def construct_arguments(
                 flag_file = getattr(info, field, None)
                 if flag_file not in owners:
                     continue
-                if field == "cdylib_link_flags" or not getattr(info, "directive_paths_are_portable", False):
+                if not getattr(info, "directive_paths_are_portable", False):
                     flags_support_path_mapping = False
                 if owners[flag_file] == None:
                     owners[flag_file] = []
@@ -2791,7 +2793,6 @@ def rustc_compile(
                 not linkstamp_outs and
                 not ambiguous_libs and
                 not link_std_dylib and
-                not build_info and
                 _link_inputs_support_mapping(linker_inputs)
             )
 
