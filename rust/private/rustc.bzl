@@ -2760,6 +2760,38 @@ def rustc_compile(
     if use_split_debuginfo:
         action_outputs.append(dwo_outputs)  # buildifier: disable=uninitialized
 
+    # With cc_common.link, rustc emits an object File. The separate
+    # CppLink action consumes the native link inputs in its own layout.
+    # Stripping can merge native search directories even when all input
+    # paths are distinct. See docs/src/rust.md for the archive workaround.
+    if allow_path_mapping and is_linking_action and not use_cc_common_link:
+        # Apple linkers default LC_ID_DYLIB to the output path. A linked
+        # consumer would look for bazel-out/cfg/... outside the sandbox.
+        apple_cdylib = crate_info.type == "cdylib" and (
+            rust_toolchain.target_os == "darwin" or rust_toolchain.target_os in _APPLE_DEPLOYMENT_TARGET_ENV
+        )
+        allow_path_mapping = (
+            not apple_cdylib and
+            _link_inputs_support_mapping(ctx, linker_inputs)
+        )
+
+    locations = None
+    if (allow_path_mapping and
+        not embeds_paths and
+        not dep_info.proc_macros_require_configured_paths and
+        args.flags_support_path_mapping and
+        not has_generated_rustc_flags(collected_extra_flags, rust_toolchain) and
+        not skip_expanding_rustc_env and
+        not lint_files and
+        all([can_defer_env(key, env[key], stamp) for key in link_env_sources])):
+        locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
+
+    # The bootstrap launcher builds process_wrapper itself. It cannot read
+    # --env-file, so keep configured paths when a value needs that transport.
+    if rust_toolchain._bootstrapping and (locations or link_env_sources):
+        locations = None
+    execution_requirements = {"supports-path-mapping": ""} if locations != None else {}
+
     if not rust_toolchain._bootstrapping:
         # Search code-generating rustc outputs for the resolved action working
         # directory. RustcMetadata has separate arguments and no object code.
@@ -2771,33 +2803,6 @@ def rustc_compile(
             before_each = "--check-output-for-working-dir",
             expand_directories = False,
         )
-
-        # With cc_common.link, rustc emits an object File. The separate
-        # CppLink action consumes the native link inputs in its own layout.
-        # Stripping can merge native search directories even when all input
-        # paths are distinct. See docs/src/rust.md for the archive workaround.
-        if allow_path_mapping and is_linking_action and not use_cc_common_link:
-            # Apple linkers default LC_ID_DYLIB to the output path. A linked
-            # consumer would look for bazel-out/cfg/... outside the sandbox.
-            apple_cdylib = crate_info.type == "cdylib" and (
-                rust_toolchain.target_os == "darwin" or rust_toolchain.target_os in _APPLE_DEPLOYMENT_TARGET_ENV
-            )
-            allow_path_mapping = (
-                not apple_cdylib and
-                _link_inputs_support_mapping(ctx, linker_inputs)
-            )
-
-        locations = None
-        if (allow_path_mapping and
-            not embeds_paths and
-            not dep_info.proc_macros_require_configured_paths and
-            args.flags_support_path_mapping and
-            not has_generated_rustc_flags(collected_extra_flags, rust_toolchain) and
-            not skip_expanding_rustc_env and
-            not lint_files and
-            all([can_defer_env(key, env[key], stamp) for key in link_env_sources])):
-            locations = _rustc_env_locations(ctx, attr, crate_info, env, stamp)
-        execution_requirements = {"supports-path-mapping": ""} if locations != None else {}
 
         # The stamp resolver and public CrateInfo keep their configured
         # strings. Only the compiler reads values in its own layout.
@@ -2857,6 +2862,7 @@ def rustc_compile(
             progress_message = progress_message or "Compiling Rust (without process_wrapper) {} %{{label}} ({})".format(crate_info.type, mnemonic),
             toolchain = toolchain,
             resource_set = get_rustc_resource_set(rust_toolchain),
+            execution_requirements = execution_requirements,
         )
 
     cco_args = {}
