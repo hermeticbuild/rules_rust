@@ -1,0 +1,22 @@
+load("//extensions/wasm_bindgen:defs.bzl", "rust_wasm_bindgen")
+load("//rust:defs.bzl", "rust_binary")
+load(":wasm_bindgen_test.bzl", "wasm_bindgen_path_mapping_test")
+
+rust_binary(
+    name = "module",
+    srcs = ["main.rs"],
+    edition = "2021",
+    tags = ["manual"],
+)
+
+rust_wasm_bindgen(
+    name = "bindings",
+    out_name = "custom",
+    tags = ["manual"],
+    wasm_file = "module",
+)
+
+wasm_bindgen_path_mapping_test(
+    name = "path_mapping_test",
+    target_under_test = "bindings",
+)
