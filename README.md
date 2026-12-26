@@ -13,10 +13,10 @@ The fastest way to try this in an empty project is to click the green "Use this 
 ### LLVM profile-guided optimization
 
 On Bazel 9, Rust binaries and their `rlib` dependencies can participate in
-ordinary LLVM IR profiling on Linux and macOS. Use a Clang toolchain with
-native FDO support and the same LLVM major as `rustc -vV`. The two compilers
-share a profiling runtime, so incompatible record layouts can crash the
-program when it writes the profile.
+ordinary LLVM IR profiling on Linux and macOS. Select a Clang toolchain
+with native FDO support (for example, `llvm` 0.8.27). Match its LLVM major
+to the one reported by `rustc -vV` because both compilers share a profiling
+runtime.
 
 Enable `--@rules_rust//rust/settings:experimental_use_cc_common_link` for
 Rust binaries. Build with `-c opt --fdo_instrument=.`, run with

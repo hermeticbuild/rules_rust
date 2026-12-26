@@ -69,13 +69,14 @@ def find_toolchain(ctx):
 # A global kill switch to test without a cc toolchain present.
 _FORCE_DISABLE_CC_TOOLCHAIN = False
 
-def find_cc_toolchain(ctx, extra_unsupported_features = [], *, allow_fdo = False):
+# cc_common.create_link_variables rejects fdo_instrument. Only rustc_compile
+# uses cc_common.link and selects its own unsupported features.
+def find_cc_toolchain(ctx, extra_unsupported_features = ["fdo_instrument"]):
     """Extracts a CcToolchain from the current target's context
 
     Args:
         ctx (ctx): The current target's rule context object
         extra_unsupported_features (sequence of str): Extra features to disable
-        allow_fdo (bool): Allow native profiling features for Rust code generation and linking.
 
     Returns:
         tuple: A tuple of (CcToolchain, FeatureConfiguration)
@@ -92,7 +93,7 @@ def find_cc_toolchain(ctx, extra_unsupported_features = [], *, allow_fdo = False
         cc_toolchain = cc_toolchain,
         requested_features = ctx.features,
         unsupported_features = UNSUPPORTED_FEATURES + ctx.disabled_features +
-                               extra_unsupported_features + ([] if allow_fdo else ["fdo_instrument", "fdo_optimize"]),
+                               extra_unsupported_features,
     )
     return cc_toolchain, feature_configuration
 
