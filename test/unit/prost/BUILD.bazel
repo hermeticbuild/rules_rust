@@ -23,9 +23,16 @@ toolchain(
 )
 
 proto_library(
+    name = "person_proto",
+    srcs = ["person.proto"],
+    tags = ["manual"],
+)
+
+proto_library(
     name = "greeting_proto",
     srcs = ["greeting.proto"],
     tags = ["manual"],
+    deps = ["person_proto"],
 )
 
 prost_path_mapping_test(
