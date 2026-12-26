@@ -25,7 +25,10 @@ def _rust_generated_srcs_test_impl(ctx):
     target = analysistest.target_under_test(env)
 
     rust_generated_srcs = target[OutputGroupInfo].rust_generated_srcs.to_list()
-    asserts.equals(env, ["generated.rs"], [f.basename for f in rust_generated_srcs])
+    asserts.equals(env, [
+        "generated.rs",
+        "rust_analyzer_detect_sysroot.rust_analyzer_toolchain.json",
+    ], sorted([f.basename for f in rust_generated_srcs]))
 
     return analysistest.end(env)
 
@@ -45,9 +48,15 @@ def generated_srcs_analysis_test_suite(name):
         target_under_test = ":generated_srcs",
     )
 
+    rust_generated_srcs_test(
+        name = "rust_test_generated_srcs_propagation_test",
+        target_under_test = ":generated_srcs_test",
+    )
+
     native.test_suite(
         name = name,
         tests = [
             ":rust_generated_srcs_propagation_test",
+            ":rust_test_generated_srcs_propagation_test",
         ],
     )
