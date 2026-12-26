@@ -20,7 +20,7 @@ bazel_dep(name = "rules_proto", version = "7.1.0")
 bazel_dep(name = "rules_python", version = "1.6.3")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "apple_support", version = "2.9.1")
-bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "llvm", version = "0.8.4")
 
 rust_cc_compat = use_repo_rule("//rust/private:cc_compat.bzl", "rust_cc_compat")
 

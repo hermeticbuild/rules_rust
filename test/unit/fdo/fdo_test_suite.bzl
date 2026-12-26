@@ -8,7 +8,7 @@ load("//rust:defs.bzl", "rust_binary", "rust_library")
 
 _CONFIG = {
     "//command_line_option:compilation_mode": "opt",
-    "//command_line_option:extra_toolchains": ["@llvm//toolchain:all"],
+    "//command_line_option:extra_toolchains": [str(Label("//test/unit/lto:shared_backends_cc_toolchain"))],
     "//command_line_option:platforms": [str(Label("@llvm//platforms:linux_x86_64"))],
     str(Label("//rust/settings:experimental_use_cc_common_link")): True,
     str(Label("//rust/settings:pipelined_compilation")): True,
