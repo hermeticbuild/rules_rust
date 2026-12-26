@@ -174,10 +174,10 @@ def get_compilation_mode_opts(ctx, toolchain):
     return toolchain.compilation_mode_opts[comp_mode]
 
 def _are_linkstamps_supported(feature_configuration):
-    # Are linkstamps supported by the C++ toolchain?
-    return (cc_common.is_enabled(feature_configuration = feature_configuration, feature_name = "linkstamps") and
-            # Is Bazel recent enough to support Starlark linkstamps?
-            hasattr(cc_common, "register_linkstamp_compile_action"))
+    return hasattr(cc_common, "register_linkstamp_compile_action") and cc_common.action_is_enabled(
+        feature_configuration = feature_configuration,
+        action_name = ACTION_NAMES.linkstamp_compile,
+    )
 
 def _is_proc_macro(crate_info):
     return "proc-macro" in (crate_info.type, crate_info.wrapped_crate_type)
