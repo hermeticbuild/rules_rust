@@ -49,6 +49,19 @@ pub struct CompileAndLinkFlags {
     pub bin_link_flags: String,
 }
 
+impl CompileAndLinkFlags {
+    /// Check the two serialized files omitted from BuildInfo by the opt-in.
+    pub fn check_no_transitive_link_flags(&self) -> Result<(), &'static str> {
+        if !self.link_search_paths.is_empty() {
+            return Err("allow_transitive_path_mapping conflicts with rustc-link-search");
+        }
+        if !self.cdylib_link_flags.is_empty() {
+            return Err("allow_transitive_path_mapping conflicts with rustc-link-arg-cdylib or rustc-cdylib-link-arg");
+        }
+        Ok(())
+    }
+}
+
 /// Enum containing all the considered return value from the script
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildScriptOutput {
@@ -602,6 +615,20 @@ non-cargo-prefixes::are-ignored=true
 non-assignment-instructions-are-ignored",
         );
         from_read_buffer_to_env_and_flags_test_impl(buff);
+    }
+
+    #[test]
+    fn transitive_path_mapping_rejects_only_exported_link_records() {
+        let check = |line| {
+            let output = BuildScriptOutput::new(line, false).unwrap();
+            BuildScriptOutput::outputs_to_flags(&[output], "/exec", "out", &[])
+                .check_no_transitive_link_flags()
+        };
+        assert!(check("cargo::rustc-link-search=native=lib").is_err());
+        assert!(check("cargo::rustc-link-arg-cdylib=-Llib").is_err());
+        assert!(check("cargo:rustc-cdylib-link-arg=-Llib").is_err());
+        assert!(check("cargo:rustc-flags=-Lnative=lib").is_ok());
+        assert!(check("cargo:rustc-link-arg-bins=-Llib").is_ok());
     }
 
     // https://github.com/bazelbuild/rules_rust/issues/4299

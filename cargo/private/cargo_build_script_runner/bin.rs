@@ -73,6 +73,7 @@ fn run_buildrs() -> Result<(), String> {
         compile_flags_file,
         link_flags_file,
         link_search_paths_file,
+        assert_no_transitive_link_flags,
         encode_directive_paths,
         cdylib_link_flags_file,
         bin_link_flags_file,
@@ -299,18 +300,22 @@ fn run_buildrs() -> Result<(), String> {
             .unwrap_or_else(|e| panic!("Unable to write file {:?}: {:#?}", path, e));
     }
 
+    let flags = BuildScriptOutput::outputs_to_flags(
+        &buildrs_outputs,
+        &exec_root.to_string_lossy(),
+        &out_dir,
+        &directive_path_roots,
+    );
+    if assert_no_transitive_link_flags {
+        flags.check_no_transitive_link_flags()?;
+    }
     let CompileAndLinkFlags {
         compile_flags,
         link_flags,
         link_search_paths,
         cdylib_link_flags,
         bin_link_flags,
-    } = BuildScriptOutput::outputs_to_flags(
-        &buildrs_outputs,
-        &exec_root.to_string_lossy(),
-        &out_dir,
-        &directive_path_roots,
-    );
+    } = flags;
 
     write(&compile_flags_file, compile_flags.as_bytes())
         .unwrap_or_else(|e| panic!("Unable to write file {:?}: {:#?}", compile_flags_file, e));
@@ -475,6 +480,7 @@ struct Args {
     compile_flags_file: String,
     link_flags_file: String,
     link_search_paths_file: String,
+    assert_no_transitive_link_flags: bool,
     encode_directive_paths: bool,
     cdylib_link_flags_file: String,
     bin_link_flags_file: String,
@@ -506,6 +512,7 @@ impl Args {
             Err("Argument `link_flags_file` not provided".to_owned());
         let mut link_search_paths_file: Result<String, String> =
             Err("Argument `link_search_paths_file` not provided".to_owned());
+        let mut assert_no_transitive_link_flags = false;
         let mut encode_directive_paths = false;
         let mut cdylib_link_flags_file: Result<String, String> =
             Err("Argument `cdylib_link_flags_file` not provided".to_owned());
@@ -541,6 +548,10 @@ impl Args {
                 link_flags_file = Ok(arg.split_off("--link_flags=".len()));
             } else if arg.starts_with("--link_search_paths=") {
                 link_search_paths_file = Ok(arg.split_off("--link_search_paths=".len()));
+            } else if arg.starts_with("--assert_no_transitive_link_flags=") {
+                assert_no_transitive_link_flags = true;
+                link_search_paths_file =
+                    Ok(arg.split_off("--assert_no_transitive_link_flags=".len()));
             } else if arg == "--encode_directive_paths" {
                 encode_directive_paths = true;
             } else if arg.starts_with("--cdylib_link_flags=") {
@@ -589,6 +600,7 @@ impl Args {
             compile_flags_file: compile_flags_file.unwrap(),
             link_flags_file: link_flags_file.unwrap(),
             link_search_paths_file: link_search_paths_file.unwrap(),
+            assert_no_transitive_link_flags,
             encode_directive_paths,
             cdylib_link_flags_file: cdylib_link_flags_file.unwrap(),
             bin_link_flags_file: bin_link_flags_file.unwrap(),

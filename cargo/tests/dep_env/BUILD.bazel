@@ -3,7 +3,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//cargo:defs.bzl", "cargo_build_script", "cargo_dep_env")
 load("//rust:defs.bzl", "rust_library", "rust_library_group", "rust_test")
-load(":dep_env.bzl", "create_dep_dir")
+load(":dep_env.bzl", "configured_metadata_test", "create_dep_dir")
 
 cc_library(
     name = "ignored",
@@ -23,6 +23,7 @@ cargo_build_script(
     edition = "2018",
     link_deps = [":set_a"],
     links = "Y",
+    tags = ["no-rust-path-mapping"],
 )
 
 cargo_build_script(
@@ -88,6 +89,12 @@ cargo_build_script(
     edition = "2018",
     link_deps = [":set_c"],
     deps = [":set_a"],
+)
+
+# Only the producer is tagged. Its reader may forward the same opaque path.
+configured_metadata_test(
+    name = "read_configured_metadata_test",
+    target_under_test = "read_c",
 )
 
 cargo_build_script(
