@@ -3,7 +3,9 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//rust:defs.bzl", "rust_library", "rust_test")
-load("//test/unit:common.bzl", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix", "assert_env_value")
+
+_STRIP = {"//command_line_option:experimental_output_paths": "strip"}
 
 def _find_action(tut, mnemonic):
     for action in tut.actions:
@@ -21,11 +23,10 @@ def _standalone_test_impl(ctx):
     action = _find_action(tut, "Rustc")
     if not action:
         fail("No Rustc action found")
-    expected = "${pwd}/" + ctx.bin_dir.path + "/test/unit/compile_data_env/generated.txt"
-    assert_env_value(env, action, "GENERATED_PATH", expected)
+    assert_argv_contains(env, action, "GENERATED_PATH=${pwd}/bazel-out/cfg/bin/test/unit/compile_data_env/generated.txt")
     return analysistest.end(env)
 
-standalone_compile_data_env_test = analysistest.make(_standalone_test_impl)
+standalone_compile_data_env_test = analysistest.make(_standalone_test_impl, config_settings = _STRIP)
 
 # ---------------------------------------------------------------------------
 # Test: rust_test wrapping a crate with source compile_data in rustc_env
@@ -37,10 +38,11 @@ def _crate_wrap_test_impl(ctx):
     action = _find_action(tut, "Rustc")
     if not action:
         fail("No Rustc action found")
+    assert_argv_contains_prefix(env, action, "--out-dir=bazel-out/cfg/bin/")
     assert_env_value(env, action, "DATA_PATH", "test/unit/compile_data_env/data.txt")
     return analysistest.end(env)
 
-crate_wrap_compile_data_env_test = analysistest.make(_crate_wrap_test_impl)
+crate_wrap_compile_data_env_test = analysistest.make(_crate_wrap_test_impl, config_settings = _STRIP)
 
 # ---------------------------------------------------------------------------
 # Subjects and test suite

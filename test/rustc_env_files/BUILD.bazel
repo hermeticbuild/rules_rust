@@ -83,3 +83,15 @@ build_test(
         ":generated_env_path",
     ],
 )
+
+# Both crates read the generated greeting at compile time. One inherits
+# a configured location, the other an opaque env file and an opt-out.
+rust_test(
+    name = "inherited_location_test",
+    crate = "direct_env_path",
+)
+
+rust_test(
+    name = "inherited_env_file_test",
+    crate = "generated_env_path",
+)

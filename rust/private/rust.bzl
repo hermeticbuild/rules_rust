@@ -49,7 +49,6 @@ load(
     "compute_crate_name",
     "crate_root_src",
     "dedent",
-    "deduplicate",
     "determine_lib_name",
     "determine_output_hash",
     "expand_dict_value_locations",
@@ -410,9 +409,15 @@ def _rust_test_impl(ctx):
             ctx.label,
         ))
 
+    allow_path_mapping = True
     if ctx.attr.crate:
         # Target is building the crate in `test` config
         crate = ctx.attr.crate[rust_common.crate_info] if rust_common.crate_info in ctx.attr.crate else ctx.attr.crate[rust_common.test_crate_info].crate
+
+        # Recompiling the same sources must respect the crate's opt-out.
+        # DepInfo also covers linked libraries, so a tagged dependency or
+        # a forwarder missing this information can keep the test configured.
+        allow_path_mapping = DepInfo in ctx.attr.crate and not getattr(ctx.attr.crate[DepInfo], "requires_configured_runtime", True)
 
         crate_name = crate.name
         output_hash = determine_output_hash(crate.root, ctx.label, ctx.attr)
@@ -440,15 +445,6 @@ def _rust_test_impl(ctx):
             compile_data_targets = depset(ctx.attr.compile_data)
         rustc_env_files = ctx.files.rustc_env_files + crate.rustc_env_files
 
-        # crate.rustc_env is already expanded upstream in rust_library rule implementation
-        rustc_env = dict(crate.rustc_env)
-        if ctx.attr.rustc_env:
-            rustc_env.update(expand_dict_value_locations(
-                ctx,
-                ctx.attr.rustc_env,
-                deduplicate(getattr(ctx.attr, "data", []) + compile_data_targets.to_list()),
-                {},
-            ))
         aliases = dict(crate.aliases)
         aliases.update(ctx.attr.aliases)
 
@@ -467,7 +463,7 @@ def _rust_test_impl(ctx):
             metadata = rust_metadata,
             rustc_rmeta_output = rustc_rmeta_output,
             edition = crate.edition,
-            rustc_env = rustc_env,
+            rustc_env = crate.rustc_env | ctx.attr.rustc_env,
             rustc_env_files = rustc_env_files,
             is_test = True,
             compile_data = compile_data,
@@ -500,16 +496,6 @@ def _rust_test_impl(ctx):
             )
             rustc_rmeta_output = generate_output_diagnostics(ctx, toolchain, rust_metadata)
 
-        if ctx.attr.rustc_env:
-            rustc_env = expand_dict_value_locations(
-                ctx,
-                ctx.attr.rustc_env,
-                deduplicate(getattr(ctx.attr, "data", []) + getattr(ctx.attr, "compile_data", [])),
-                {},
-            )
-        else:
-            rustc_env = {}
-
         # Target is a standalone crate. Build the test binary as its own crate.
         crate_info_dict = dict(
             name = crate_name,
@@ -525,7 +511,7 @@ def _rust_test_impl(ctx):
             metadata = rust_metadata,
             rustc_rmeta_output = rustc_rmeta_output,
             edition = get_edition(ctx.attr, toolchain, ctx.label),
-            rustc_env = rustc_env,
+            rustc_env = ctx.attr.rustc_env,
             rustc_env_files = ctx.files.rustc_env_files,
             is_test = True,
             compile_data = compile_data,
@@ -538,10 +524,10 @@ def _rust_test_impl(ctx):
         ctx = ctx,
         attr = ctx.attr,
         toolchain = toolchain,
+        allow_path_mapping = allow_path_mapping,
         crate_info_dict = crate_info_dict,
         output_hash = output_hash,
         rust_flags = get_rust_test_flags(ctx.attr),
-        skip_expanding_rustc_env = True,
     )
     providers = _maybe_wrap_sharded_test(ctx, providers, toolchain)
     data = getattr(ctx.attr, "data", [])
