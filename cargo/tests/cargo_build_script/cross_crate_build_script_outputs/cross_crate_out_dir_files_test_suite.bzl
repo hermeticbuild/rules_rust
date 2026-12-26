@@ -150,10 +150,19 @@ def cross_crate_out_dir_files_test_suite(name):
         tags = ["manual"],
     )
 
+    write_file(
+        name = "generated_metadata",
+        out = "generated.env",
+        content = ["MODE=release"],
+    )
+
     rust_library(
         name = "data_flags",
         srcs = ["data_flags.rs"],
         deps = [":data_flags_build_script"],
+        # Both source and generated metadata should allow path mapping.
+        # The script's ARCHIVE must still win when data_flags.rs opens it.
+        rustc_env_files = ["data_flags.env", ":generated_metadata"],
         tags = ["manual"],
     )
 

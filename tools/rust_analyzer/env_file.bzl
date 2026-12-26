@@ -1,4 +1,4 @@
-"""A `rustc_env_files`-format rule whose VALUE is a path-mapping-aware file path."""
+"""Write a file's configured path to a rustc environment file."""
 
 load("@bazel_features//:features.bzl", "bazel_features")
 
@@ -37,24 +37,15 @@ env_file = rule(
             mandatory = True,
         ),
         "src": attr.label(
-            doc = "Single file whose path-mapping-aware path becomes the value.",
+            doc = "File whose configured path becomes the value.",
             allow_single_file = True,
             mandatory = True,
         ),
     },
     doc = """\
-Emit a one-line `KEY=${pwd}/<src.path>\\n` file suitable for `rust_library`'s
-`rustc_env_files` attribute. The path is generated through `Args.add_all`'s
-`map_each` (via the `_arg_map_pair` callback) so Bazel's path mapping
-(`--experimental_output_paths=strip`) rewrites it before the action runs, and
-the `${pwd}` prefix is later resolved to the exec_root by `process_wrapper`'s
-env-block substitution.
-
-Pair with a matching `compile_data = [src]` on the consumer crate and use
-`include_str!(env!("KEY"))` in Rust to embed the file's content at compile
-time. Going through `rustc_env_files` + path-mapping-aware Args sidesteps
-the `rustc_env = {"K": "$(execpath …)"}` trap, where the path is baked at
-analysis time and never gets rewritten — the compile-time read then fails
-to find the file under path mapping.
+Emit a one-line `KEY=${pwd}/<src.path>` file for `rustc_env_files`.
+The writer uses configured paths. With path mapping, use `compile_data`
+and `rustc_env = {"KEY": "$(execpath :src)"}` on the consuming crate
+so the path matches the compiler's input.
 """,
 )
