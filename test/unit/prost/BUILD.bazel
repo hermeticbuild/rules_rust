@@ -1,0 +1,34 @@
+load("@rules_proto//proto:defs.bzl", "proto_library")
+load("//extensions/prost:defs.bzl", "rust_prost_toolchain")
+load("//rust:defs.bzl", "rust_library_group")
+load(":prost_test.bzl", "prost_path_mapping_test")
+
+# The default runtime uses the Rust providers from rules_rs's pinned copy
+# of rules_rust. An empty local group suffices to analyze the aspect.
+rust_library_group(name = "runtime")
+
+rust_prost_toolchain(
+    name = "toolchain_impl",
+    prost_plugin = "@rules_rs//rs/private/prost:protoc-gen-prost__protoc-gen-prost",
+    prost_runtime = "runtime",
+    prost_types = "runtime",
+    tags = ["manual"],
+    tonic_plugin_flag = "",
+)
+
+toolchain(
+    name = "toolchain",
+    toolchain = "toolchain_impl",
+    toolchain_type = "//extensions/prost:toolchain_type",
+)
+
+proto_library(
+    name = "greeting_proto",
+    srcs = ["greeting.proto"],
+    tags = ["manual"],
+)
+
+prost_path_mapping_test(
+    name = "path_mapping_test",
+    target_under_test = "greeting_proto",
+)
