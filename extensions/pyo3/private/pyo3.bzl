@@ -148,6 +148,7 @@ def _py_pyo3_library_impl(ctx):
             inputs = [ext],
             executable = ctx.executable.stubgen,
             arguments = [args],
+            execution_requirements = {"supports-path-mapping": ""},
         )
         files.append(stub)
         pyi_files.append(stub)

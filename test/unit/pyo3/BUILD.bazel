@@ -1,0 +1,31 @@
+load("//extensions/pyo3:defs.bzl", "pyo3_extension", "rust_pyo3_toolchain")
+load("//rust:defs.bzl", "rust_library_group")
+load(":pyo3_test.bzl", "stub_path_mapping_test")
+
+# Analysis only. The default toolchain uses rules_rs's pinned Rust providers.
+rust_library_group(name = "runtime")
+
+rust_pyo3_toolchain(
+    name = "toolchain_impl",
+    pyo3 = "runtime",
+    pyo3_introspection = "runtime",
+)
+
+toolchain(
+    name = "toolchain",
+    toolchain = "toolchain_impl",
+    toolchain_type = "//extensions/pyo3:rust_toolchain_type",
+)
+
+pyo3_extension(
+    name = "example",
+    srcs = ["lib.rs"],
+    edition = "2021",
+    stubs = True,
+    tags = ["manual"],
+)
+
+stub_path_mapping_test(
+    name = "stub_path_mapping_test",
+    target_under_test = "example",
+)
