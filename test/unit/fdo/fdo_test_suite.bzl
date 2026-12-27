@@ -4,7 +4,8 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc/toolchains:fdo_profile.bzl", "fdo_profile")
-load("//rust:defs.bzl", "rust_binary", "rust_library")
+load("//rust:defs.bzl", "rust_binary", "rust_doc", "rust_library")
+load("//test/unit:common.bzl", "assert_argv_contains_prefix_not")
 
 _CONFIG = {
     "//command_line_option:compilation_mode": "opt",
@@ -52,6 +53,16 @@ _thin_generate_test = _fdo_test(_GENERATE, "generate", thin = True)
 _thin_use_test = _fdo_test(_USE, "use", thin = True)
 _disabled_test = _fdo_test(_GENERATE, "disabled")
 
+def _rustdoc_impl(ctx):
+    env = analysistest.begin(ctx)
+    actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "Rustdoc"]
+    asserts.equals(env, 1, len(actions))
+    for action in actions:
+        assert_argv_contains_prefix_not(env, action, "-Cprofile-")
+    return analysistest.end(env)
+
+_rustdoc_test = analysistest.make(_rustdoc_impl, config_settings = _CONFIG | _GENERATE)
+
 def _rustc_link_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, "Rust FDO requires --@rules_rust//rust/settings:experimental_use_cc_common_link")
@@ -76,6 +87,7 @@ def fdo_test_suite(name):
     write_file(name = "profile_data", out = "test.profdata", content = [])
     fdo_profile(name = "profile", profile = ":profile_data")
     rust_library(name = "lib", srcs = [":lib.rs"], tags = ["manual"])
+    rust_doc(name = "doc", crate = ":lib", tags = ["manual"])
     rust_library(name = "disabled", srcs = [":lib.rs"], features = ["-fdo_instrument"], tags = ["manual"])
     rust_binary(name = "bin", srcs = [":main.rs"], experimental_use_cc_common_link = 0, tags = ["manual"])
     tests = []
@@ -85,6 +97,7 @@ def fdo_test_suite(name):
         ("thin_generate", _thin_generate_test, ":lib"),
         ("thin_use", _thin_use_test, ":lib"),
         ("disabled", _disabled_test, ":disabled"),
+        ("rustdoc", _rustdoc_test, ":doc"),
         ("rustc_link", _rustc_link_test, ":bin"),
     ]:
         test_name = suffix + "_test"

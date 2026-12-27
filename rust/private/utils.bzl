@@ -69,9 +69,7 @@ def find_toolchain(ctx):
 # A global kill switch to test without a cc toolchain present.
 _FORCE_DISABLE_CC_TOOLCHAIN = False
 
-# cc_common.create_link_variables rejects fdo_instrument. Only rustc_compile
-# uses cc_common.link and selects its own unsupported features.
-def find_cc_toolchain(ctx, extra_unsupported_features = ["fdo_instrument"]):
+def find_cc_toolchain(ctx, extra_unsupported_features = []):
     """Extracts a CcToolchain from the current target's context
 
     Args:
