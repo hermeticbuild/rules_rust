@@ -2295,7 +2295,7 @@ def rustc_compile(
     # though the metadata action does not generate machine code.
     if supports_fdo and cc_toolchain:
         fdo_flags, fdo_inputs = _fdo_flags(ctx, cc_toolchain, feature_configuration, crate_info.type, use_cc_common_link)
-        rust_flags = rust_flags + fdo_flags
+        rust_flags.extend(fdo_flags)
         if fdo_inputs:
             compile_inputs = depset(fdo_inputs, transitive = [compile_inputs])
     compile_inputs_metadata = compile_inputs
