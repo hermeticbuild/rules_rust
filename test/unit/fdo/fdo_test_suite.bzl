@@ -63,6 +63,17 @@ def _rustdoc_impl(ctx):
 
 _rustdoc_test = analysistest.make(_rustdoc_impl, config_settings = _CONFIG | _GENERATE)
 
+def _cs_fdo_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.expect_failure(env, "Rust FDO does not support context-sensitive profiling")
+    return analysistest.end(env)
+
+_cs_fdo_test = analysistest.make(
+    _cs_fdo_impl,
+    expect_failure = True,
+    config_settings = _CONFIG | {"//command_line_option:cs_fdo_instrument": "profiles"},
+)
+
 def _rustc_link_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, "Rust FDO requires --@rules_rust//rust/settings:experimental_use_cc_common_link")
@@ -98,6 +109,7 @@ def fdo_test_suite(name):
         ("thin_use", _thin_use_test, ":lib"),
         ("disabled", _disabled_test, ":disabled"),
         ("rustdoc", _rustdoc_test, ":doc"),
+        ("cs_fdo", _cs_fdo_test, ":lib"),
         ("rustc_link", _rustc_link_test, ":bin"),
     ]:
         test_name = suffix + "_test"

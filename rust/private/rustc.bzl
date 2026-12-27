@@ -1097,6 +1097,12 @@ def _supports_llvm_codegen(ctx, toolchain, crate_info):
     )
 
 def _fdo_flags(ctx, cc_toolchain, features, crate_type, use_cc_common_link):
+    # --cs_fdo_instrument can be enabled without either ordinary FDO feature.
+    if any([
+        cc_common.is_enabled(feature_configuration = features, feature_name = name)
+        for name in ("cs_fdo_instrument", "cs_fdo_optimize")
+    ]):
+        fail("{}: Rust FDO does not support context-sensitive profiling".format(ctx.label))
     if not any([
         cc_common.is_enabled(feature_configuration = features, feature_name = name)
         for name in ("fdo_instrument", "fdo_optimize")
@@ -1104,11 +1110,8 @@ def _fdo_flags(ctx, cc_toolchain, features, crate_type, use_cc_common_link):
         return [], []
     if crate_type == "bin" and not use_cc_common_link:
         fail("{}: Rust FDO requires --@rules_rust//rust/settings:experimental_use_cc_common_link".format(ctx.label))
-    if ctx.configuration.coverage_enabled or any([
-        cc_common.is_enabled(feature_configuration = features, feature_name = name)
-        for name in ("cs_fdo_instrument", "cs_fdo_optimize")
-    ]):
-        fail("{}: Rust FDO does not support coverage or context-sensitive profiling".format(ctx.label))
+    if ctx.configuration.coverage_enabled:
+        fail("{}: Rust FDO does not support coverage".format(ctx.label))
 
     variables, inputs = get_fdo_variables_and_inputs(
         cc_toolchain = cc_toolchain,
