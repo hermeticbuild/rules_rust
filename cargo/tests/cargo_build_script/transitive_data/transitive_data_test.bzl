@@ -5,7 +5,7 @@ See https://github.com/bazelbuild/rules_rust/issues/3609 for context."""
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//cargo:defs.bzl", "cargo_build_script")
-load("//rust:defs.bzl", "rust_library")
+load("//rust:defs.bzl", "rust_library", "rust_proc_macro")
 
 def _cbs_data_in_rustc_inputs_impl(ctx):
     env = analysistest.begin(ctx)
@@ -19,21 +19,33 @@ def _cbs_data_in_rustc_inputs_impl(ctx):
 
     asserts.false(env, rustc_action == None, "Expected a Rustc action")
 
-    data_inputs = [i for i in rustc_action.inputs.to_list() if "cbs_data_dep.txt" in i.path]
+    input_basenames = [i.basename for i in rustc_action.inputs.to_list()]
     asserts.equals(
         env,
         ctx.attr.expected_present,
-        len(data_inputs) > 0,
+        "cbs_data_dep.txt" in input_basenames,
+        "Unexpected presence of the CBS data file in the Rustc action inputs",
     )
+
+    asserts.equals(env, ctx.attr.expect_build_outputs, "build_script.out_dir" in input_basenames)
+    asserts.equals(env, ctx.attr.expect_build_outputs, "build_script.crf" in input_basenames)
 
     return analysistest.end(env)
 
-cbs_data_in_rustc_inputs_test = analysistest.make(
-    _cbs_data_in_rustc_inputs_impl,
-    attrs = {
-        "expected_present": attr.bool(),
-    },
-)
+def _make_cbs_data_in_rustc_inputs_test(config_settings):
+    return analysistest.make(
+        _cbs_data_in_rustc_inputs_impl,
+        attrs = {
+            "expected_present": attr.bool(),
+            "expect_build_outputs": attr.bool(default = True),
+        },
+        config_settings = config_settings,
+    )
+
+_PROC_MACRO_BUILD_INFOS_FLAG = str(Label("//rust/settings:incompatible_do_not_propagate_proc_macro_build_infos"))
+
+cbs_data_in_rustc_inputs_test = _make_cbs_data_in_rustc_inputs_test({_PROC_MACRO_BUILD_INFOS_FLAG: False})
+filtered_cbs_data_in_rustc_inputs_test = _make_cbs_data_in_rustc_inputs_test({_PROC_MACRO_BUILD_INFOS_FLAG: True})
 
 def _define_test_targets():
     write_file(
@@ -85,6 +97,40 @@ def _define_test_targets():
         edition = "2021",
     )
 
+    write_file(
+        name = "proc_macro_src",
+        out = "proc_macro.rs",
+        content = [
+            "extern crate lib;",
+            "extern crate proc_macro;",
+            "#[proc_macro]",
+            "pub fn noop(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::TokenStream::new() }",
+            "",
+        ],
+        newline = "unix",
+    )
+
+    rust_proc_macro(
+        name = "proc_macro",
+        srcs = [":proc_macro.rs"],
+        deps = [":lib"],
+        edition = "2021",
+    )
+
+    write_file(
+        name = "macro_user_src",
+        out = "macro_user.rs",
+        content = ["proc_macro::noop!();", ""],
+        newline = "unix",
+    )
+
+    rust_library(
+        name = "macro_user",
+        srcs = [":macro_user.rs"],
+        proc_macro_deps = [":proc_macro"],
+        edition = "2021",
+    )
+
 def transitive_cbs_data_test_suite(name):
     """Entry-point macro called from the BUILD file.
 
@@ -105,10 +151,29 @@ def transitive_cbs_data_test_suite(name):
         target_under_test = ":bin",
     )
 
+    cbs_data_in_rustc_inputs_test(
+        name = "cbs_out_dir_in_proc_macro_user_compile_inputs_test",
+        target_under_test = ":macro_user",
+    )
+
+    filtered_cbs_data_in_rustc_inputs_test(
+        name = "cbs_out_dir_in_proc_macro_compile_inputs_test",
+        target_under_test = ":proc_macro",
+    )
+
+    filtered_cbs_data_in_rustc_inputs_test(
+        name = "cbs_out_dir_not_in_proc_macro_user_compile_inputs_test",
+        target_under_test = ":macro_user",
+        expect_build_outputs = False,
+    )
+
     native.test_suite(
         name = name,
         tests = [
             ":cbs_data_in_lib_compile_inputs_test",
             ":cbs_data_in_bin_compile_inputs_test",
+            ":cbs_out_dir_in_proc_macro_user_compile_inputs_test",
+            ":cbs_out_dir_in_proc_macro_compile_inputs_test",
+            ":cbs_out_dir_not_in_proc_macro_user_compile_inputs_test",
         ],
     )
