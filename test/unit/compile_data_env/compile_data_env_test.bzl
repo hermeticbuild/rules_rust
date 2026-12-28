@@ -3,7 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//rust:defs.bzl", "rust_library", "rust_test")
-load("//test/unit:common.bzl", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_env_value")
 
 def _find_action(tut, mnemonic):
     for action in tut.actions:
@@ -21,8 +21,8 @@ def _standalone_test_impl(ctx):
     action = _find_action(tut, "Rustc")
     if not action:
         fail("No Rustc action found")
-    expected = "${pwd}/" + ctx.bin_dir.path + "/test/unit/compile_data_env/generated.txt"
-    assert_env_value(env, action, "GENERATED_PATH", expected)
+    (out_dir,) = [arg.removeprefix("--out-dir=") for arg in action.argv if arg.startswith("--out-dir=")]
+    assert_argv_contains(env, action, "GENERATED_PATH=${pwd}/" + out_dir + "/generated.txt")
     return analysistest.end(env)
 
 standalone_compile_data_env_test = analysistest.make(_standalone_test_impl)

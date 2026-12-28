@@ -1,6 +1,7 @@
 """Unit tests for rust toolchains."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_rust_toolchain_test_target_json//:defs.bzl", "TARGET_JSON")
 load("//rust:defs.bzl", "rust_clippy_aspect", "rust_library", "rust_lto_flag")
@@ -114,7 +115,8 @@ def _compile_tool_inputs_test_impl(ctx):
     rustc_inputs = [file.basename for action in rustc_actions if action.mnemonic == "Rustc" for file in action.inputs.to_list()]
     clippy_inputs = [file.basename for action in clippy_actions if action.mnemonic == "Clippy" for file in action.inputs.to_list()]
 
-    for basename in ["mock_rustc.exe", "defs.bzl"]:
+    # Bazel exposes the executable's runfiles tree as a single input.
+    for basename in ["mock_rustc.exe", "defs.bzl", "wrapper.exe.runfiles"]:
         asserts.true(env, basename in rustc_inputs, "Rustc input missing: %s" % basename)
     for basename in ["mock_rustdoc.exe", "mock_clippy.exe", "toolchain-test-triple.json"]:
         asserts.false(env, basename in rustc_inputs, "Unexpected Rustc input: %s" % basename)
@@ -197,6 +199,13 @@ def _define_test_targets():
         data = ["toolchain-test-triple.json"],
     )
 
+    native_binary(
+        name = "wrapper_with_runfiles",
+        src = "//util/process_wrapper:bootstrap_process_wrapper",
+        out = "wrapper.exe",
+        data = ["toolchain_test_utils.bzl"],
+    )
+
     rust_toolchain(
         name = "rust_triple_toolchain",
         binary_ext = "",
@@ -204,7 +213,7 @@ def _define_test_targets():
         dylib_ext = ".so",
         exec_triple = "x86_64-unknown-none",
         linker = ":mock_rust_lld",
-        process_wrapper = "//util/process_wrapper:bootstrap_process_wrapper",
+        process_wrapper = ":wrapper_with_runfiles",
         rust_doc = ":mock_rustdoc",
         rust_std = ":std_libs",
         rustc = ":mock_rustc",
