@@ -52,6 +52,7 @@ load(
     "expand_dict_value_locations",
     "expand_list_element_locations",
     "find_cc_toolchain",
+    "find_toolchain_type",
     "get_lib_name_default",
     "get_lib_name_for_windows",
     "get_preferred_artifact",
@@ -2091,7 +2092,7 @@ def rustc_compile(
         extra_named_deps = None,
         file = None,
         files = None,
-        toolchain = "@rules_rust//rust:toolchain_type",
+        toolchain = None,
         env = None,
         mnemonic = "Rustc",
         metadata_mnemonic = "RustcMetadata",
@@ -2119,6 +2120,8 @@ def rustc_compile(
         extra_named_deps (depset[AliasableDepInfo], optional): Extra named dependencies, passed
             to the compiler via --extern instead of -L. This function takes care not to flatten
             this depset at analysis time.
+        toolchain (Label or str, optional): The toolchain type to register the actions with. Defaults to the
+            type under which the current target resolved its rust toolchain.
         stripped_binary (File, optional): Predeclared `.stripped` output file for `rust_binary`. Defaults to None.
         dwp_file (File, optional): Predeclared `.dwp` output file for `rust_binary`. Defaults to None.
 
@@ -2131,6 +2134,7 @@ def rustc_compile(
     file = file or ctx.file
     files = files or ctx.files
     extra_env = env or {}
+    toolchain = toolchain or find_toolchain_type(ctx)
     crate_info_dict = dict(crate_info_dict)
 
     deps = crate_info_dict.pop("deps")

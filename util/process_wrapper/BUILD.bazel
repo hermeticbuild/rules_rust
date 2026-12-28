@@ -22,7 +22,7 @@ rust_binary_without_process_wrapper(
     }),
     visibility = ["//visibility:public"],
     deps = [
-        "@rules_rust_tinyjson//:tinyjson",
+        "@rules_rust_tinyjson//:tinyjson_without_process_wrapper",
     ],
 )
 

@@ -1,4 +1,4 @@
-"""Tests that `*_without_process_wrapper` rules resolve the bootstrap toolchain in their own configuration."""
+"""Tests for the rules which resolve the bootstrap toolchain."""
 
 load("@rules_testing//lib:analysis_test.bzl", "analysis_test", "test_suite")
 load("@rules_testing//lib:util.bzl", "util")
@@ -49,6 +49,61 @@ def _same_configuration_test(name):
         },
     )
 
+def _auto_exec_groups_test_impl(env, targets):
+    for target in [targets.bootstrap_bin, targets.bootstrap_lib]:
+        rustc = [action for action in target.actions if action.mnemonic == "Rustc"]
+        env.expect.that_int(len(rustc)).equals(1)
+
+def _auto_exec_groups_test(name):
+    # Registering an action with a toolchain type the rule does not request
+    # fails the analysis of the target under this flag.
+    util.helper_target(
+        rust_library_without_process_wrapper,
+        name = name + "_bootstrap_lib",
+        srcs = ["lib.rs"],
+        edition = "2021",
+    )
+    util.helper_target(
+        rust_binary_without_process_wrapper,
+        name = name + "_bootstrap_bin",
+        srcs = ["main.rs"],
+        edition = "2021",
+        deps = [":" + name + "_bootstrap_lib"],
+    )
+    analysis_test(
+        name = name,
+        impl = _auto_exec_groups_test_impl,
+        config_settings = {
+            "//command_line_option:incompatible_auto_exec_groups": True,
+        },
+        targets = {
+            "bootstrap_bin": ":" + name + "_bootstrap_bin",
+            "bootstrap_lib": ":" + name + "_bootstrap_lib",
+        },
+    )
+
+def _tinyjson_variant_test_impl(env, targets):
+    for target, expected in [
+        (targets.cargo_build_script_runner, "tinyjson"),
+        (targets.process_wrapper, "tinyjson_without_process_wrapper"),
+    ]:
+        crates = target[rust_common.dep_info].transitive_crates.to_list()
+        env.expect.where(
+            detail = "crates built by the regular and the bootstrap toolchain must not be mixed",
+        ).that_collection(
+            [crate.owner.name for crate in crates if crate.name == "tinyjson"],
+        ).contains_exactly([expected])
+
+def _tinyjson_variant_test(name):
+    analysis_test(
+        name = name,
+        impl = _tinyjson_variant_test_impl,
+        targets = {
+            "cargo_build_script_runner": "//cargo/private/cargo_build_script_runner:runner",
+            "process_wrapper": "//util/process_wrapper",
+        },
+    )
+
 def bootstrap_toolchain_test_suite(name):
     """Entry-point macro called from the BUILD file.
 
@@ -59,5 +114,7 @@ def bootstrap_toolchain_test_suite(name):
         name = name,
         tests = [
             _same_configuration_test,
+            _auto_exec_groups_test,
+            _tinyjson_variant_test,
         ],
     )
