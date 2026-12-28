@@ -22,6 +22,10 @@ bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "apple_support", version = "2.9.1")
 bazel_dep(name = "llvm", version = "0.8.4")
 
+rust_cc_compat = use_repo_rule("//rust/private:cc_compat.bzl", "rust_cc_compat")
+
+rust_cc_compat(name = "rust_cc_compat")
+
 osx = use_extension("@llvm//extensions:osx.bzl", "osx")
 use_repo(osx, "macos_sdk")
 
