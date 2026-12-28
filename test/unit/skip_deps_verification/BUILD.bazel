@@ -1,0 +1,3 @@
+load(":skip_deps_verification_test.bzl", "skip_deps_verification_test_suite")
+
+skip_deps_verification_test_suite(name = "skip_deps_verification_test_suite")

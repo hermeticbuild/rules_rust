@@ -102,25 +102,43 @@ load(
 
 def _rule_wrapper(rule):
     def _wrapped(name, deps = [], proc_macro_deps = [], **kwargs):
+        if kwargs.get("skip_deps_verification", False):
+            rule(
+                name = name,
+                deps = deps,
+                proc_macro_deps = proc_macro_deps,
+                **kwargs,
+            )
+            return
         rule(
             name = name,
             deps = deps + proc_macro_deps,
             # TODO(zbarsky): This attribute would ideally be called `exec_configured_deps` or similar.
             proc_macro_deps = deps + proc_macro_deps,
-            **kwargs
+            **kwargs,
         )
 
     return _wrapped
 
 def _symbolic_rule_wrapper(rule, macro_fn):
-    def _wrapped(name, visibility, deps, proc_macro_deps, **kwargs):
+    def _wrapped(name, visibility, deps, proc_macro_deps, skip_deps_verification, **kwargs):
+        if skip_deps_verification:
+            rule(
+                name = name,
+                visibility = visibility,
+                deps = deps,
+                proc_macro_deps = proc_macro_deps,
+                skip_deps_verification = True,
+                **kwargs,
+            )
+            return
         rule(
             name = name,
             visibility = visibility,
             deps = deps + proc_macro_deps,
             # TODO(zbarsky): This attribute would ideally be called `exec_configured_deps` or similar.
             proc_macro_deps = deps + proc_macro_deps,
-            **kwargs
+            **kwargs,
         )
 
     return macro_fn(
@@ -129,6 +147,11 @@ def _symbolic_rule_wrapper(rule, macro_fn):
         attrs = {
             "deps": attr.label_list(default = []),
             "proc_macro_deps": attr.label_list(default = []),
+            "skip_deps_verification": attr.bool(
+                doc = "Internal only, do not use.",
+                default = False,
+                configurable = False,
+            ),
         },
     )
 
