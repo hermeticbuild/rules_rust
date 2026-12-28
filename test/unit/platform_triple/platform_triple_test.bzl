@@ -2,7 +2,15 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//rust/platform:triple.bzl", "triple")
-load("//rust/platform:triple_mappings.bzl", "SUPPORTED_PLATFORM_TRIPLES", "system_to_staticlib_ext")
+load(
+    "//rust/platform:triple_mappings.bzl",
+    "SUPPORTED_PLATFORM_TRIPLES",
+    "system_to_binary_ext",
+    "system_to_dylib_ext",
+    "system_to_staticlib_ext",
+    "system_to_stdlib_linkflags",
+    "triple_to_constraint_set",
+)
 
 def _construct_platform_triple_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -154,6 +162,12 @@ def _construct_known_triples_test_impl(ctx):
     # AVR bare-metal target
     _assert_parts(env, triple("avr-none"), "avr", None, "none", None)
 
+    # QNX: SDP 7.1 keeps the `nto` system, SDP 8.0 uses the `qnx` system
+    # (https://github.com/rust-lang/rust/pull/158449)
+    _assert_parts(env, triple("aarch64-unknown-nto-qnx710"), "aarch64", "unknown", "nto", "qnx710")
+    _assert_parts(env, triple("aarch64-unknown-qnx"), "aarch64", "unknown", "qnx", None)
+    _assert_parts(env, triple("x86_64-pc-qnx"), "x86_64", "pc", "qnx", None)
+
     _assert_parts(env, triple("x86_64-fuchsia"), "x86_64", "unknown", "fuchsia", None)
     _assert_parts(env, triple("x86_64-apple-ios-macabi"), "x86_64", "apple", "ios", "macabi")
 
@@ -182,12 +196,41 @@ def _windows_staticlib_ext_test_impl(ctx):
 
     return unittest.end(env)
 
+def _qnx_targets_test_impl(ctx):
+    env = unittest.begin(ctx)
+
+    for target_triple in ["aarch64-unknown-qnx", "x86_64-pc-qnx"]:
+        asserts.true(
+            env,
+            target_triple in SUPPORTED_PLATFORM_TRIPLES,
+            "{} should be a supported platform triple".format(target_triple),
+        )
+
+    asserts.equals(
+        env,
+        ["@platforms//cpu:aarch64", "@platforms//os:qnx"],
+        triple_to_constraint_set("aarch64-unknown-qnx"),
+    )
+    asserts.equals(
+        env,
+        ["@platforms//cpu:x86_64", "@platforms//os:qnx"],
+        triple_to_constraint_set("x86_64-pc-qnx"),
+    )
+
+    asserts.equals(env, "", system_to_binary_ext("qnx"))
+    asserts.equals(env, ".a", system_to_staticlib_ext("qnx"))
+    asserts.equals(env, ".so", system_to_dylib_ext("qnx"))
+    asserts.equals(env, [], system_to_stdlib_linkflags("qnx"))
+
+    return unittest.end(env)
+
 construct_platform_triple_test = unittest.make(_construct_platform_triple_test_impl)
 construct_minimal_platform_triple_test = unittest.make(_construct_minimal_platform_triple_test_impl)
 supported_platform_triples_test = unittest.make(_supported_platform_triples_test_impl)
 construct_known_triples_test = unittest.make(_construct_known_triples_test_impl)
 wasm_staticlib_ext_test = unittest.make(_wasm_staticlib_ext_test_impl)
 windows_staticlib_ext_test = unittest.make(_windows_staticlib_ext_test_impl)
+qnx_targets_test = unittest.make(_qnx_targets_test_impl)
 
 def platform_triple_test_suite(name, **kwargs):
     """Define a test suite for testing the `triple` constructor
@@ -214,6 +257,9 @@ def platform_triple_test_suite(name, **kwargs):
     windows_staticlib_ext_test(
         name = "windows_staticlib_ext_test",
     )
+    qnx_targets_test(
+        name = "qnx_targets_test",
+    )
 
     native.test_suite(
         name = name,
@@ -224,6 +270,7 @@ def platform_triple_test_suite(name, **kwargs):
             ":construct_known_triples_test",
             ":wasm_staticlib_ext_test",
             ":windows_staticlib_ext_test",
+            ":qnx_targets_test",
         ],
         **kwargs
     )
