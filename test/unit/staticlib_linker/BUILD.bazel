@@ -1,0 +1,3 @@
+load(":staticlib_linker_test.bzl", "staticlib_linker_test_suite")
+
+staticlib_linker_test_suite(name = "staticlib_linker_test_suite")

@@ -122,7 +122,8 @@ def _staticlib_has_native_libs_test_impl(ctx):
     else:
         native_link_arg = "-Clink-arg=-lnative_dep{}".format(pic_suffix)
     assert_argv_contains(env, action, native_link_arg)
-    assert_argv_contains_prefix(env, action, "--codegen=linker=")
+    assert_argv_contains_prefix_not(env, action, "--codegen=linker=")
+    assert_argv_contains_prefix_not(env, action, "--codegen=link-arg=")
     return analysistest.end(env)
 
 def _staticlib_bundles_alwayslink_test_impl(ctx):
