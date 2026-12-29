@@ -1007,10 +1007,18 @@ def collect_inputs(
     else:
         toolchain_files = [sysroot_files, toolchain.support_files]
 
+    # Relative includes use staged files. $(execpath) names the originals,
+    # including those inherited by a wrapped test. Custom rules that supply
+    # bare Labels already provide their files through compile_data.
+    declared_compile_data = [
+        target.files
+        for target in crate_info.compile_data_targets.to_list()
+        if type(target) == "Target"
+    ]
     nolinkstamp_compile_inputs = depset(
         nolinkstamp_compile_direct_inputs +
         ([] if experimental_use_cc_common_link else libs_from_linker_inputs),
-        transitive = [
+        transitive = declared_compile_data + [
             crate_info.srcs,
             transitive_crate_outputs,
             crate_info.compile_data,
