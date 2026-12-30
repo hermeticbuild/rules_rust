@@ -2382,7 +2382,7 @@ def rustc_compile(
         rust_toolchain.channel != "nightly"
     )
 
-    args, env_from_args = construct_arguments(
+    common_args = dict(
         ctx = ctx,
         attr = attr,
         file = file,
@@ -2391,7 +2391,6 @@ def rustc_compile(
         sysroot_anchor = sysroot.anchor if sysroot else None,
         rust_std = sysroot.rust_std if sysroot else None,
         cc_toolchain = cc_toolchain,
-        emit = emit,
         normalized_sources = normalized_sources,
         feature_configuration = feature_configuration,
         crate_info = crate_info,
@@ -2403,55 +2402,31 @@ def rustc_compile(
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
-        bin_link_flags = getattr(build_info, "bin_link_flags", None) if build_info and crate_info.type == "bin" and not crate_info.is_test else None,
         force_all_deps_direct = force_all_deps_direct,
         use_json_output = bool(build_metadata) or bool(rustc_output) or bool(rustc_rmeta_output),
         skip_expanding_rustc_env = skip_expanding_rustc_env,
         require_explicit_unstable_features = require_explicit_unstable_features,
-        # _spawnvp in bootstrap_process_wrapper does not preserve embedded
-        # quotes in direct Windows arguments. rustc reads them from a response file.
-        always_use_param_file = rust_toolchain._bootstrapping,
         inject_allow_features_guardrail = inject_allow_features_guardrail,
         allowed_unstable_rust_features = allowed_unstable_rust_features,
         link_std_dylib = link_std_dylib,
         runtime_libs = runtime_libs,
         linker_plugin_lto = distributed_thin_lto,
     )
+    args, env_from_args = construct_arguments(
+        emit = emit,
+        bin_link_flags = getattr(build_info, "bin_link_flags", None) if build_info and crate_info.type == "bin" and not crate_info.is_test else None,
+        # _spawnvp in bootstrap_process_wrapper does not preserve embedded
+        # quotes in direct Windows arguments. rustc reads them from a response file.
+        always_use_param_file = rust_toolchain._bootstrapping,
+        **common_args
+    )
 
     args_metadata = None
     if build_metadata:
-        metadata_emit = ["link"]
         args_metadata, _ = construct_arguments(
-            ctx = ctx,
-            attr = attr,
-            file = file,
-            toolchain = rust_toolchain,
-            tool_file = tool_file,
-            sysroot_anchor = sysroot.anchor if sysroot else None,
-            rust_std = sysroot.rust_std if sysroot else None,
-            cc_toolchain = cc_toolchain,
-            emit = metadata_emit,
-            normalized_sources = normalized_sources,
-            feature_configuration = feature_configuration,
-            crate_info = crate_info,
-            dep_info = dep_info,
-            linkstamp_outs = linkstamp_outs,
-            ambiguous_libs = ambiguous_libs,
-            output_hash = output_hash,
-            rust_flags = rust_flags,
-            out_dir = out_dir,
-            build_env_files = build_env_files,
-            build_flags_files = build_flags_files,
-            force_all_deps_direct = force_all_deps_direct,
-            use_json_output = True,
+            emit = ["link"],
             build_metadata = True,
-            skip_expanding_rustc_env = skip_expanding_rustc_env,
-            require_explicit_unstable_features = require_explicit_unstable_features,
-            inject_allow_features_guardrail = inject_allow_features_guardrail,
-            allowed_unstable_rust_features = allowed_unstable_rust_features,
-            link_std_dylib = link_std_dylib,
-            runtime_libs = runtime_libs,
-            linker_plugin_lto = distributed_thin_lto,
+            **common_args
         )
 
     env = dict(ctx.configuration.default_shell_env)

@@ -67,19 +67,18 @@ impl<'ast> Visit<'ast> for SourceMask {
         self.keep[mac.delimiter.span().join().byte_range()].fill(true);
     }
 
-    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if cfg_test(&item.attrs) {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let test_only = match item {
+            syn::Item::Mod(m) => cfg_test(&m.attrs),
+            syn::Item::Fn(f) => {
+                cfg_test(&f.attrs) || f.attrs.iter().any(|a| a.path().is_ident("test"))
+            }
+            _ => false,
+        };
+        if test_only {
             self.keep[item.span().byte_range()].fill(false);
         } else {
-            visit::visit_item_mod(self, item);
-        }
-    }
-
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if cfg_test(&item.attrs) || item.attrs.iter().any(|attr| attr.path().is_ident("test")) {
-            self.keep[item.span().byte_range()].fill(false);
-        } else {
-            visit::visit_item_fn(self, item);
+            visit::visit_item(self, item);
         }
     }
 }

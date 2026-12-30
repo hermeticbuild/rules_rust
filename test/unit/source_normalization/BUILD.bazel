@@ -19,11 +19,7 @@ source_normalization_test(
 rust_test(
     name = "source_normalization_test",
     size = "small",
-    srcs = [
-        "lib.rs",
-        "test.rs",
-    ],
-    crate_root = "test.rs",
+    srcs = ["lib.rs"],
     edition = "2024",
     deps = [":library"],
 )
