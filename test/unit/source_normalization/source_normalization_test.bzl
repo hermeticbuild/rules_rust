@@ -19,5 +19,8 @@ def _source_normalization_test_impl(ctx):
 
 source_normalization_test = analysistest.make(
     _source_normalization_test_impl,
-    config_settings = {str(Label("//rust/settings:pipelined_compilation")): True},
+    config_settings = {
+        str(Label("//rust/settings:normalize_sources")): True,
+        str(Label("//rust/settings:pipelined_compilation")): True,
+    },
 )

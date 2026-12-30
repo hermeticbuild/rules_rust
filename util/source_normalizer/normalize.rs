@@ -1,175 +1,86 @@
-use std::collections::HashSet;
-use std::ops::Range;
-
 use proc_macro2::{TokenStream, TokenTree};
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Meta, Token};
 
-pub fn normalize(source: &str) -> syn::Result<Vec<u8>> {
+pub fn normalize(source: &str) -> syn::Result<String> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let tokens = source.parse::<TokenStream>()?;
     let file = syn::parse2::<syn::File>(tokens.clone())?;
-    let mut production = Production {
-        output: source.as_bytes().to_vec(),
-        macros: HashSet::new(),
+    let mut mask = SourceMask {
+        keep: vec![false; source.len()],
     };
-    if file.attrs.iter().any(|attr| disables(&attr.meta)) {
-        // Keep the inner cfg so rustc still excludes the module itself.
+    mask.keep_tokens(tokens);
+    if cfg_test(&file.attrs) {
+        // Leave the inner cfg in place so rustc still excludes this module.
         for item in &file.items {
-            production.blank(item.span().byte_range());
+            mask.keep[item.span().byte_range()].fill(false);
         }
     } else {
-        production.visit_file(&file);
+        mask.visit_file(&file);
     }
-    production.comments(tokens, 0..source.len());
-    Ok(production.output)
-}
 
-struct Production {
-    output: Vec<u8>,
-    macros: HashSet<Range<usize>>,
-}
-
-impl Production {
-    fn blank(&mut self, range: Range<usize>) {
-        let bytes = &mut self.output[range];
-        // One space per UTF-8 byte would move subsequent Unicode columns.
-        if bytes.is_ascii() {
-            for byte in bytes {
-                if !matches!(*byte, b'\n' | b'\r' | b'\t') {
-                    *byte = b' ';
-                }
-            }
+    // Drop comments through the end of the line. Before another token on
+    // the same line, keep its column by padding once per Unicode character.
+    let mut output = String::with_capacity(source.len());
+    let mut end = 0;
+    for (i, ch) in source.char_indices() {
+        if matches!(ch, '\n' | '\r') {
+            output.truncate(end);
+        } else if !mask.keep[i] {
+            output.push(if ch == '\t' { ch } else { ' ' });
+            continue;
         }
+        output.push(ch);
+        end = output.len();
     }
+    output.truncate(end);
+    Ok(output)
+}
 
-    // Ordinary comments are gaps between tokens. Doc comments produce
-    // several tokens with the same span, so skip overlapping spans.
-    fn comments(&mut self, tokens: TokenStream, range: Range<usize>) {
-        let mut cursor = range.start;
+struct SourceMask {
+    keep: Vec<bool>,
+}
+
+impl SourceMask {
+    // Ordinary comments have no tokens. Doc comments do.
+    fn keep_tokens(&mut self, tokens: TokenStream) {
         for token in tokens {
-            let span = token.span().byte_range();
-            if span.start < cursor {
-                continue;
-            }
-            self.blank(cursor..span.start);
-            if let TokenTree::Group(group) = token
-                && !self.macros.contains(&span)
-            {
-                self.comments(
-                    group.stream(),
-                    group.span_open().byte_range().end..group.span_close().byte_range().start,
-                );
-            }
-            cursor = span.end;
-        }
-        self.blank(cursor..range.end);
-    }
-}
-
-// A three-valued evaluation avoids assuming anything about target/features.
-fn predicate(meta: &Meta) -> Option<bool> {
-    match meta {
-        Meta::Path(path) if path.is_ident("test") => Some(false),
-        Meta::List(list) => {
-            let args = list
-                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                .ok()?;
-            if list.path.is_ident("not") && args.len() == 1 {
-                predicate(&args[0]).map(|value| !value)
-            } else if list.path.is_ident("all") || list.path.is_ident("any") {
-                let all = list.path.is_ident("all");
-                let mut result = Some(all);
-                for arg in args {
-                    match predicate(&arg) {
-                        Some(value) if value != all => return Some(!all),
-                        None => result = None,
-                        _ => {}
-                    }
-                }
-                result
+            if let TokenTree::Group(group) = token {
+                self.keep[group.span_open().byte_range()].fill(true);
+                self.keep_tokens(group.stream());
+                self.keep[group.span_close().byte_range()].fill(true);
             } else {
-                None
+                self.keep[token.span().byte_range()].fill(true);
             }
         }
-        _ => None,
     }
 }
 
-fn disables(meta: &Meta) -> bool {
-    let Meta::List(list) = meta else { return false };
-    if list.path.is_ident("cfg") {
-        list.parse_args::<Meta>().ok().as_ref().and_then(predicate) == Some(false)
-    } else if list.path.is_ident("cfg_attr") {
-        let Ok(args) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
-            return false;
-        };
-        args.first().and_then(predicate) == Some(true) && args.iter().skip(1).any(disables)
-    } else {
-        false
-    }
+fn cfg_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")
+    })
 }
 
-// Visit only nodes that can be removed without changing surrounding punctuation.
-macro_rules! visit_items {
-    ($($method:ident: $ty:ident),* $(,)?) => {$(
-        fn $method(&mut self, item: &'ast syn::$ty) {
-            if item.attrs.iter().any(|attr| disables(&attr.meta)) {
-                self.blank(item.span().byte_range());
-            } else {
-                visit::$method(self, item);
-            }
-        }
-    )*};
-}
-
-impl<'ast> Visit<'ast> for Production {
+impl<'ast> Visit<'ast> for SourceMask {
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        self.macros.insert(mac.delimiter.span().join().byte_range());
+        self.keep[mac.delimiter.span().join().byte_range()].fill(true);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if cfg_test(&item.attrs) {
+            self.keep[item.span().byte_range()].fill(false);
+        } else {
+            visit::visit_item_mod(self, item);
+        }
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if item
-            .attrs
-            .iter()
-            .any(|attr| attr.path().is_ident("test") || disables(&attr.meta))
-        {
-            self.blank(item.span().byte_range());
+        if cfg_test(&item.attrs) || item.attrs.iter().any(|attr| attr.path().is_ident("test")) {
+            self.keep[item.span().byte_range()].fill(false);
         } else {
             visit::visit_item_fn(self, item);
         }
-    }
-
-    visit_items! {
-        visit_item_const: ItemConst,
-        visit_item_enum: ItemEnum,
-        visit_item_extern_crate: ItemExternCrate,
-        visit_item_foreign_mod: ItemForeignMod,
-        visit_item_impl: ItemImpl,
-        visit_item_macro: ItemMacro,
-        visit_item_mod: ItemMod,
-        visit_item_static: ItemStatic,
-        visit_item_struct: ItemStruct,
-        visit_item_trait: ItemTrait,
-        visit_item_trait_alias: ItemTraitAlias,
-        visit_item_type: ItemType,
-        visit_item_union: ItemUnion,
-        visit_item_use: ItemUse,
-        visit_local: Local,
-        visit_stmt_macro: StmtMacro,
-        visit_impl_item_const: ImplItemConst,
-        visit_impl_item_fn: ImplItemFn,
-        visit_impl_item_type: ImplItemType,
-        visit_impl_item_macro: ImplItemMacro,
-        visit_trait_item_const: TraitItemConst,
-        visit_trait_item_fn: TraitItemFn,
-        visit_trait_item_type: TraitItemType,
-        visit_trait_item_macro: TraitItemMacro,
-        visit_foreign_item_fn: ForeignItemFn,
-        visit_foreign_item_static: ForeignItemStatic,
-        visit_foreign_item_type: ForeignItemType,
-        visit_foreign_item_macro: ForeignItemMacro,
     }
 }
 
@@ -178,21 +89,27 @@ mod tests {
     use super::normalize;
 
     #[test]
-    fn blank_only_comments_and_test_items() {
-        let source = "#[cfg(test)] mod t {}\r\n/// docs\r\n\tfn f() { /*x*/ m!(/*y*/); }";
-        let expected = b"                     \r\n/// docs\r\n\tfn f() {       m!(/*y*/); }";
-        assert_eq!(normalize(source).unwrap(), expected);
+    fn drop_comments_at_line_end_and_eof() {
+        for source in [
+            "// café\r\nfn f() {} /* long\n   comment */\n// no final newline",
+            "// x\r\nfn f() {} /* a\nb */\n// y",
+        ] {
+            assert_eq!(normalize(source).unwrap(), "\r\nfn f() {}\n\n");
+        }
     }
 
     #[test]
-    fn keep_unknown_cfg_predicates() {
-        let source = r#"#[cfg(any(test, unix))] fn a() {}
-#[cfg(all(test, unix))] fn b() {}
-#[cfg_attr(not(test), cfg(test))] fn c() {}
-#[test] fn d() {}"#;
-        assert_eq!(
-            normalize(source).unwrap().trim_ascii_end(),
-            b"#[cfg(any(test, unix))] fn a() {}"
-        );
+    fn keep_production_tokens_and_columns() {
+        let source = r#"#[cfg(test)] mod t {}
+#[test] fn t() {}
+/// docs
+#[cfg(any(test, unix))]
+fn f() { /*é*/ m!(/*y*/); }"#;
+        let expected = r#"
+
+/// docs
+#[cfg(any(test, unix))]
+fn f() {       m!(/*y*/); }"#;
+        assert_eq!(normalize(source).unwrap(), expected);
     }
 }

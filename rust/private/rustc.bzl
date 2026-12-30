@@ -2085,8 +2085,8 @@ def _normalize_sources(ctx, normalizer, srcs, compile_data):
     output = ctx.actions.declare_directory(ctx.label.name + "_normalized")
     args = ctx.actions.args()
     args.add_all([output], expand_directories = False)
-    args.add_all(srcs, map_each = _normalize_input, expand_directories = False)
-    args.add_all(compile_data, map_each = _copy_input, expand_directories = False)
+    args.add_all(srcs, map_each = _normalize_input)
+    args.add_all(compile_data, map_each = _copy_input)
     args.use_param_file("%s", use_always = True)
     args.set_param_file_format("multiline")
     ctx.actions.run(
@@ -2163,7 +2163,7 @@ def rustc_compile(
     srcs = crate_info_dict.pop("srcs")
 
     normalized_sources = None
-    normalizer = getattr(attr, "_source_normalizer", None)
+    normalizer = getattr(attr, "source_normalizer", None)
     if normalizer:
         normalized_sources = _normalize_sources(
             ctx,

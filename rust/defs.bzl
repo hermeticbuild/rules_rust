@@ -100,16 +100,13 @@ load(
     _rustc_output_diagnostics = "rustc_output_diagnostics",
 )
 
-def _set_normalize_sources_default(rule, kwargs):
-    if rule == _rust_library and kwargs.get("normalize_sources") == None and not native.repo_name():
-        kwargs["normalize_sources"] = select({
-            Label("//rust/settings:normalize_sources_enabled"): True,
-            "//conditions:default": False,
-        })
-
 def _rule_wrapper(rule):
     def _wrapped(name, deps = [], proc_macro_deps = [], **kwargs):
-        _set_normalize_sources_default(rule, kwargs)
+        if rule == _rust_library:
+            kwargs["source_normalizer"] = None if native.repo_name() else select({
+                Label("//rust/settings:normalize_sources_enabled"): Label("//util/source_normalizer"),
+                "//conditions:default": None,
+            })
         rule(
             name = name,
             deps = deps + proc_macro_deps,
@@ -121,24 +118,13 @@ def _rule_wrapper(rule):
     return _wrapped
 
 def _symbolic_rule_wrapper(rule, macro_fn):
-    def _wrapped(name, visibility, deps, proc_macro_deps, **kwargs):
-        _set_normalize_sources_default(rule, kwargs)
-        rule(
-            name = name,
-            visibility = visibility,
-            deps = deps + proc_macro_deps,
-            # TODO(zbarsky): This attribute would ideally be called `exec_configured_deps` or similar.
-            proc_macro_deps = deps + proc_macro_deps,
-            **kwargs
-        )
-
     return macro_fn(
-        implementation = _wrapped,
+        implementation = _rule_wrapper(rule),
         inherit_attrs = rule,
         attrs = {
             "deps": attr.label_list(default = []),
             "proc_macro_deps": attr.label_list(default = []),
-        },
+        } | ({"source_normalizer": None} if rule == _rust_library else {}),
     )
 
 rust_library = _symbolic_rule_wrapper(_rust_library, bazel_features.globals.macro) if bazel_features.globals.macro else _rule_wrapper(_rust_library)

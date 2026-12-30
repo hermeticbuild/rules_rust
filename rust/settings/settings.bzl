@@ -104,7 +104,7 @@ def third_party_dir():
 
 # buildifier: disable=unnamed-macro
 def normalize_sources():
-    """Normalize production sources for first-party rust_library targets by default."""
+    """Strip ordinary comments and test code from main-repository rust_library compiler inputs."""
     bool_flag(
         name = "normalize_sources",
         build_setting_default = False,

@@ -5,7 +5,6 @@ rust_library(
     name = "library",
     srcs = ["lib.rs"],
     edition = "2024",
-    normalize_sources = True,
 )
 
 source_normalization_test(

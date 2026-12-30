@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 fn main() -> Result<()> {
@@ -27,48 +27,23 @@ fn main() -> Result<()> {
                 .all(|c| matches!(c, Component::Normal(_) | Component::CurDir)),
             "expected a path within the output directory: {relative:?}"
         );
-        stage(input, &output.join(relative), normalize, &mut sources)
-            .with_context(|| format!("staging {input:?}"))?;
-    }
-    Ok(())
-}
-
-fn stage(
-    input: &Path,
-    output: &Path,
-    normalize: bool,
-    sources: &mut HashMap<PathBuf, PathBuf>,
-) -> Result<()> {
-    if input.is_dir() {
-        fs::create_dir_all(output)?;
-        for entry in fs::read_dir(input)? {
-            let entry = entry?;
-            stage(
-                &entry.path(),
-                &output.join(entry.file_name()),
-                normalize,
-                sources,
-            )?;
+        if let Some(previous) = sources.insert(relative, input) {
+            ensure!(
+                previous == input,
+                "conflicting inputs {previous:?} and {input:?} for {relative:?}"
+            );
+            // Sources precede compile_data, which can include the same file.
+            continue;
         }
-        return Ok(());
-    }
-    if let Some(previous) = sources.insert(output.to_owned(), input.to_owned()) {
-        ensure!(
-            previous == input,
-            "conflicting sources {previous:?} and {input:?} for {output:?}"
-        );
-        // Sources precede compile_data, which can also include the same file.
-        return Ok(());
-    }
-    fs::create_dir_all(output.parent().context("output has no parent")?)?;
-    if normalize && input.extension().is_some_and(|ext| ext == "rs") {
-        let source = fs::read_to_string(input)?;
-        // Source globs can contain templates or Rust fragments. Leave files
-        // syn cannot parse for rustc to interpret if they are actually used.
-        let normalized = normalize::normalize(&source).unwrap_or_else(|_| source.into_bytes());
-        fs::write(output, normalized)?;
-    } else {
-        fs::copy(input, output)?;
+        let dest = output.join(relative);
+        fs::create_dir_all(dest.parent().context("output has no parent")?)?;
+        if normalize && input.extension().is_some_and(|ext| ext == "rs") {
+            let source = fs::read_to_string(input).with_context(|| format!("reading {input:?}"))?;
+            // Leave fragments and syntax unknown to syn for rustc to interpret.
+            fs::write(dest, normalize::normalize(&source).unwrap_or(source))?;
+        } else {
+            fs::copy(input, dest)?;
+        }
     }
     Ok(())
 }
