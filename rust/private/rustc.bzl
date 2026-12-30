@@ -1228,7 +1228,8 @@ def construct_arguments(
         link_std_dylib = None,
         runtime_libs = None,
         linker_plugin_lto = False,
-        bin_link_flags = None):
+        bin_link_flags = None,
+        normalized_sources = None):
     """Builds an Args object containing common rustc flags
 
     Args:
@@ -1239,6 +1240,7 @@ def construct_arguments(
         cc_toolchain (CcToolchain): The CcToolchain for the current target.
         feature_configuration (FeatureConfiguration): Class used to construct command lines from CROSSTOOL features.
         crate_info (CrateInfo): The CrateInfo provider of the target crate
+        normalized_sources (File, optional): Directory containing normalized compiler inputs.
         dep_info (DepInfo): The DepInfo provider of the target crate
         linkstamp_outs (list): Linkstamp outputs of native dependencies
         ambiguous_libs (dict): Ambiguous libs, see `_disambiguate_libs`
@@ -1446,7 +1448,10 @@ def construct_arguments(
     rustc_flags = ctx.actions.args()
     rustc_flags.set_param_file_format("multiline")
     rustc_flags.use_param_file("@%s", use_always = always_use_param_file)
-    rustc_flags.add_all([(crate_info.root, crate_info.root_path)], map_each = _get_crate_root_path)
+    root = (crate_info.root, crate_info.root_path)
+    if normalized_sources:
+        root = (normalized_sources, paths.join(_source_path(crate_info.root), crate_info.root_path).rstrip("/"))
+    rustc_flags.add_all([root], map_each = _get_crate_root_path)
     rustc_flags.add(crate_info.name, format = "--crate-name=%s")
     rustc_flags.add(crate_info.type, format = "--crate-type=%s")
 
@@ -1785,6 +1790,15 @@ def construct_arguments(
                 map_each = _args_map_bin_dir,
             )
 
+    if normalized_sources:
+        # rustc tries the last remap first. Strip the full directory before
+        # the coverage remap can strip just the bazel-out prefix.
+        rustc_flags.add_all(
+            [normalized_sources],
+            format_each = "--remap-path-prefix=%s/=",
+            expand_directories = False,
+        )
+
     if link_std_dylib:
         rustc_flags.add("--codegen=prefer-dynamic")
 
@@ -2108,6 +2122,34 @@ def setup_zself_profile(ctx, crate_info):
 
     return profiling_dir, profiling_flags
 
+def _source_path(src):
+    return "external/" + src.short_path[3:] if src.short_path.startswith("../") else src.short_path
+
+def _copy_input(src):
+    return ["copy", src.path, _source_path(src)]
+
+def _normalize_input(src):
+    return ["normalize", src.path, _source_path(src)]
+
+def _normalize_sources(ctx, normalizer, srcs, compile_data):
+    output = ctx.actions.declare_directory(ctx.label.name + "_normalized")
+    args = ctx.actions.args()
+    args.add_all([output], expand_directories = False)
+    args.add_all(srcs, map_each = _normalize_input)
+    args.add_all(compile_data, map_each = _copy_input)
+    args.use_param_file("%s", use_always = True)
+    args.set_param_file_format("multiline")
+    ctx.actions.run(
+        executable = normalizer[DefaultInfo].files_to_run,
+        arguments = [args],
+        inputs = depset(transitive = [srcs, compile_data]),
+        outputs = [output],
+        mnemonic = "RustNormalizeSources",
+        progress_message = "Normalizing production Rust sources for %{label}",
+        execution_requirements = {"supports-path-mapping": ""},
+    )
+    return output
+
 def rustc_compile(
         *,
         ctx,
@@ -2170,10 +2212,20 @@ def rustc_compile(
     proc_macro_deps = crate_info_dict.pop("proc_macro_deps")
     srcs = crate_info_dict.pop("srcs")
 
+    normalized_sources = None
+    normalizer = getattr(attr, "source_normalizer", None)
+    if normalizer:
+        normalized_sources = _normalize_sources(
+            ctx,
+            normalizer,
+            depset(srcs + [crate_info_dict["root"]]),
+            crate_info_dict["compile_data"],
+        )
+
     crate_info = rust_common.create_crate_info(
         deps = depset(deps),
         proc_macro_deps = depset(proc_macro_deps),
-        srcs = depset(srcs),
+        srcs = depset([normalized_sources] if normalized_sources else srcs),
         extra_named_deps = extra_named_deps or depset([]),
         **crate_info_dict
     )
@@ -2391,7 +2443,7 @@ def rustc_compile(
         rust_toolchain.channel != "nightly"
     )
 
-    args, env_from_args = construct_arguments(
+    common_args = dict(
         ctx = ctx,
         attr = attr,
         file = file,
@@ -2400,7 +2452,7 @@ def rustc_compile(
         sysroot_anchor = sysroot.anchor if sysroot else None,
         rust_std = sysroot.rust_std if sysroot else None,
         cc_toolchain = cc_toolchain,
-        emit = emit,
+        normalized_sources = normalized_sources,
         feature_configuration = feature_configuration,
         crate_info = crate_info,
         dep_info = dep_info,
@@ -2411,54 +2463,31 @@ def rustc_compile(
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
-        bin_link_flags = getattr(build_info, "bin_link_flags", None) if build_info and crate_info.type == "bin" and not crate_info.is_test else None,
         force_all_deps_direct = force_all_deps_direct,
         use_json_output = bool(build_metadata) or bool(rustc_output) or bool(rustc_rmeta_output),
         skip_expanding_rustc_env = skip_expanding_rustc_env,
         require_explicit_unstable_features = require_explicit_unstable_features,
-        # _spawnvp in bootstrap_process_wrapper does not preserve embedded
-        # quotes in direct Windows arguments. rustc reads them from a response file.
-        always_use_param_file = rust_toolchain._bootstrapping,
         inject_allow_features_guardrail = inject_allow_features_guardrail,
         allowed_unstable_rust_features = allowed_unstable_rust_features,
         link_std_dylib = link_std_dylib,
         runtime_libs = runtime_libs,
         linker_plugin_lto = distributed_thin_lto,
     )
+    args, env_from_args = construct_arguments(
+        emit = emit,
+        bin_link_flags = getattr(build_info, "bin_link_flags", None) if build_info and crate_info.type == "bin" and not crate_info.is_test else None,
+        # _spawnvp in bootstrap_process_wrapper does not preserve embedded
+        # quotes in direct Windows arguments. rustc reads them from a response file.
+        always_use_param_file = rust_toolchain._bootstrapping,
+        **common_args
+    )
 
     args_metadata = None
     if build_metadata:
-        metadata_emit = ["link"]
         args_metadata, _ = construct_arguments(
-            ctx = ctx,
-            attr = attr,
-            file = file,
-            toolchain = rust_toolchain,
-            tool_file = tool_file,
-            sysroot_anchor = sysroot.anchor if sysroot else None,
-            rust_std = sysroot.rust_std if sysroot else None,
-            cc_toolchain = cc_toolchain,
-            emit = metadata_emit,
-            feature_configuration = feature_configuration,
-            crate_info = crate_info,
-            dep_info = dep_info,
-            linkstamp_outs = linkstamp_outs,
-            ambiguous_libs = ambiguous_libs,
-            output_hash = output_hash,
-            rust_flags = rust_flags,
-            out_dir = out_dir,
-            build_env_files = build_env_files,
-            build_flags_files = build_flags_files,
-            force_all_deps_direct = force_all_deps_direct,
-            use_json_output = True,
+            emit = ["link"],
             build_metadata = True,
-            skip_expanding_rustc_env = skip_expanding_rustc_env,
-            require_explicit_unstable_features = require_explicit_unstable_features,
-            inject_allow_features_guardrail = inject_allow_features_guardrail,
-            allowed_unstable_rust_features = allowed_unstable_rust_features,
-            link_std_dylib = link_std_dylib,
-            runtime_libs = runtime_libs,
-            linker_plugin_lto = distributed_thin_lto,
+            **common_args
         )
 
     env = dict(ctx.configuration.default_shell_env)
