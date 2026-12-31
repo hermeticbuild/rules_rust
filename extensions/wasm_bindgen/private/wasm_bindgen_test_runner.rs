@@ -86,6 +86,22 @@ fn write_webdriver_for_browser(
     });
 }
 
+/// Joins arguments for `GECKODRIVER_ARGS`, which `wasm-bindgen-test-runner` splits like a shell.
+/// Versions before 0.2.102 keep both `\` of an escaped one, which Windows accepts in a drive path.
+fn escape_args(args: &[String]) -> String {
+    let escape = |arg: &String| {
+        let mut escaped = String::new();
+        for c in arg.chars() {
+            if c.is_whitespace() || matches!(c, '\\' | '\'' | '"') {
+                escaped.push('\\');
+            }
+            escaped.push(c);
+        }
+        escaped
+    };
+    args.iter().map(escape).collect::<Vec<_>>().join(" ")
+}
+
 fn main() {
     let runfiles = Runfiles::create().expect("Failed to locate runfiles");
 
@@ -204,10 +220,7 @@ fn main() {
 
             // Some arguments must be passed to geckodriver directly to ensure it's
             // launched in an expected manner
-            env.insert(
-                "GECKODRIVER_ARGS".to_string(),
-                args.join(" ").trim().to_string(),
-            );
+            env.insert("GECKODRIVER_ARGS".to_string(), escape_args(&args));
         }
         "safari" => {
             write_webdriver_for_browser(
