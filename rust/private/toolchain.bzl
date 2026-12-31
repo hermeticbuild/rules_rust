@@ -275,7 +275,6 @@ def _generate_sysroot(
     # Rust standard library
     sysroot_rust_std = None
     rustc_sysroot = None
-    extra_file_sets = []
     if rust_std:
         # rustc can use a prebuilt stdlib directly. Keep the complete generated
         # tree for Cargo build scripts, companion tools and $(RUST_SYSROOT).
@@ -293,9 +292,6 @@ def _generate_sysroot(
 
         sysroot_rust_std = symlink_sysroot_tree(ctx = ctx, name = name, target = rust_std, declared = declared)
         transitive_file_sets.extend([sysroot_rust_std])
-
-        # Made available to support $(location) expansion in stdlib_linkflags and extra_rustc_flags.
-        extra_file_sets.append(depset(ctx.files.rust_std))
 
     # Declare a file in the root of the sysroot to make locating the sysroot easy
     sysroot_anchor = ctx.actions.declare_file("{}/rust.sysroot".format(name))
@@ -319,13 +315,8 @@ def _generate_sysroot(
     # own sysroot from these, so nothing outside the tree belongs here.
     tree_files = depset(direct_files + [sysroot_anchor], transitive = transitive_file_sets)
 
-    # Files referenced from outside the tree, by `$(location)` expansions in
-    # `stdlib_linkflags` and `extra_rustc_flags`.
-    extra_files = depset(transitive = extra_file_sets)
-
     return struct(
         tool_files = tool_files,
-        extra_files = extra_files,
         tree_files = tree_files,
         rustc_sysroot = rustc_sysroot,
         cargo = sysroot_cargo,
@@ -373,6 +364,15 @@ def _expand_flags(ctx, attr_name, targets, make_variables):
             flag = ctx.expand_make_variables(attr_name, flag, make_variables)
         expanded_flags.append(flag)
     return expanded_flags
+
+def _expands_location(ctx, attr_names, targets):
+    """Whether a flag in `attr_names` expands to the path of a file in `targets`."""
+    targets = deduplicate(targets)
+    for attr_name in attr_names:
+        for flag in getattr(ctx.attr, attr_name):
+            if "$" in flag and ctx.expand_location(flag, targets) != flag:
+                return True
+    return False
 
 def _rust_toolchain_impl(ctx):
     """The rust_toolchain implementation
@@ -589,8 +589,15 @@ def _rust_toolchain_impl(ctx):
             fail("rust_toolchain.dsymutil must be named %s, got %s" % (basename, dsymutil.basename))
         dsymutil_files = depset([dsymutil], transitive = [_default_runfiles_files(ctx.attr.dsymutil)])
 
+    # The standard library's own files are inputs only when a `$(location)`
+    # expansion in the toolchain's flags names one of them. The sysroot tree
+    # already holds a copy of each.
+    stdlib_location_files = []
+    if _expands_location(ctx, ["stdlib_linkflags", "extra_rustc_flags", "extra_exec_rustc_flags"], rust_std[rust_common.stdlib_info].srcs):
+        stdlib_location_files.append(depset(ctx.files.rust_std))
+
     # Windows GNU rlibs can require dlltool for raw-dylib imports.
-    support_files = depset([ctx.file.dlltool] if ctx.file.dlltool else [], transitive = [sysroot.extra_files])
+    support_files = depset([ctx.file.dlltool] if ctx.file.dlltool else [], transitive = stdlib_location_files)
     compile_files = depset(transitive = [sysroot.tree_files, support_files])
     clippy_runfiles = _default_runfiles_files(ctx.attr.clippy_driver)
     cargo_clippy_runfiles = _default_runfiles_files(ctx.attr.cargo_clippy)
@@ -692,6 +699,7 @@ def _rust_toolchain_impl(ctx):
         _incompatible_do_not_include_data_in_compile_data = ctx.attr._incompatible_do_not_include_data_in_compile_data[IncompatibleFlagInfo].enabled,
         _incompatible_do_not_include_transitive_data_in_compile_inputs = ctx.attr._incompatible_do_not_include_transitive_data_in_compile_inputs[IncompatibleFlagInfo].enabled,
         _no_std = no_std,
+        _rust_std_files = depset(ctx.files.rust_std),
         _bootstrapping = ctx.attr.bootstrapping,
         _codegen_units = ctx.attr._codegen_units[BuildSettingInfo].value,
         _experimental_use_allocator_libraries_with_mangled_symbols = ctx.attr.experimental_use_allocator_libraries_with_mangled_symbols,
