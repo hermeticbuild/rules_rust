@@ -103,6 +103,18 @@ def third_party_dir():
         build_setting_default = str(Label("//third_party/rust")),
     )
 
+# buildifier: disable=unnamed-macro
+def normalize_sources():
+    """Strip ordinary comments and test code from main-repository rust_library compiler inputs."""
+    bool_flag(
+        name = "normalize_sources",
+        build_setting_default = False,
+    )
+    native.config_setting(
+        name = "normalize_sources_enabled",
+        flag_values = {":normalize_sources": "true"},
+    )
+
 def _generated_crate_variant_impl(ctx):
     if ctx.build_setting_value < 0:
         fail("generated_crate_variant must be a nonnegative integer")
