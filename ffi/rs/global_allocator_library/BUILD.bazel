@@ -1,4 +1,5 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+# buildifier: disable=bzl-visibility
+load("@rules_rust//rust/private:rust.bzl", "rust_library")
 
 package(
     default_visibility = ["@rules_rust//ffi/rs:__subpackages__"],
@@ -12,6 +13,7 @@ srcs = select({
     "//conditions:default": ["global_allocator_library.rs"],
 })
 
+# The source normalizer links this library by default, so normalizing it would be a cycle.
 rust_library(
     name = "global_allocator_library",
     srcs = srcs,
