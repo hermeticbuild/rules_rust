@@ -148,6 +148,16 @@ def _resolve_link_std_dylib(ctx):
 def _default_runfiles_files(target):
     return target[DefaultInfo].default_runfiles.files if target else depset()
 
+def _tool_runfiles(target, sysroot_sources):
+    """The default runfiles of a sysroot tool, less the files the sysroot already links."""
+    if not target:
+        return depset()
+    return depset([
+        file
+        for file in target[DefaultInfo].default_runfiles.files.to_list()
+        if file not in sysroot_sources
+    ])
+
 def _generate_sysroot(
         ctx,
         rustc,
@@ -592,16 +602,17 @@ def _rust_toolchain_impl(ctx):
     # Windows GNU rlibs can require dlltool for raw-dylib imports.
     support_files = depset([ctx.file.dlltool] if ctx.file.dlltool else [], transitive = [sysroot.extra_files])
     compile_files = depset(transitive = [sysroot.tree_files, support_files])
-    clippy_runfiles = _default_runfiles_files(ctx.attr.clippy_driver)
-    cargo_clippy_runfiles = _default_runfiles_files(ctx.attr.cargo_clippy)
-    rustdoc_runfiles = _default_runfiles_files(ctx.attr.rust_doc)
+    sysroot_sources = {file: None for file in ctx.files.rustc_lib}
+    clippy_runfiles = _tool_runfiles(ctx.attr.clippy_driver, sysroot_sources)
+    cargo_clippy_runfiles = _tool_runfiles(ctx.attr.cargo_clippy, sysroot_sources)
+    rustdoc_runfiles = _tool_runfiles(ctx.attr.rust_doc, sysroot_sources)
     all_files = depset(sysroot.tool_files, transitive = [
         compile_files,
         clippy_runfiles,
         cargo_clippy_runfiles,
         rustdoc_runfiles,
-        _default_runfiles_files(ctx.attr.cargo),
-        _default_runfiles_files(ctx.attr.rustfmt),
+        _tool_runfiles(ctx.attr.cargo, sysroot_sources),
+        _tool_runfiles(ctx.attr.rustfmt, sysroot_sources),
     ])
 
     # Parse the version string once so downstream rules can branch on the
