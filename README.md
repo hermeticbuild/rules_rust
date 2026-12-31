@@ -10,6 +10,14 @@ This repository provides rules for building [Rust](https://www.rust-lang.org/) p
 
 The fastest way to try this in an empty project is to click the green "Use this template" button on https://github.com/bazel-starters/rust.
 
+### Path mapping
+
+When two configurations differ only in their output directories, Bazel can
+reuse the same Rust compilation and Cargo build-script results. Enable path
+mapping with `--experimental_output_paths=strip`. Check the
+[Bazel and toolchain requirements](COMPATIBILITY.md#what-bazel-versions-are-supported)
+before enabling it for stamped builds or native links.
+
 ### LLVM profile-guided optimization
 
 On Bazel 9, Rust binaries and their `rlib` dependencies can participate in
