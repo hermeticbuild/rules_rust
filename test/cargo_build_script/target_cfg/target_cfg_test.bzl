@@ -12,7 +12,10 @@ def _query_toolchain_impl(ctx):
         if ctx.attr.explicit_sysroot:
             # The expanded value of --sysroot=$(RUST_SYSROOT).
             flags.append("--sysroot=" + base.sysroot)
-        fields.update(extra_rustc_flags = flags)
+        fields.update(
+            extra_rustc_flags = flags,
+            _pipelined_compilation = ctx.attr.pipelined_compilation,
+        )
         return [platform_common.ToolchainInfo(**fields)]
 
     fields.update(
@@ -39,6 +42,7 @@ query_toolchain = rule(
         "windows": attr.bool(default = True),
         "extra_rustc_flags": attr.string_list(),
         "explicit_sysroot": attr.bool(),
+        "pipelined_compilation": attr.bool(),
         "base": attr.label(
             default = "//rust/toolchain:current_rust_toolchain",
             cfg = "exec",
@@ -52,6 +56,9 @@ def _query_configuration_impl(settings, attr):
         "//command_line_option:extra_toolchains": [str(attr.toolchain)] + settings["//command_line_option:extra_toolchains"],
         "//rust/settings:toolchain_generated_sysroot": attr.generated_sysroot,
         "//rust/settings:error_format": attr.error_format,
+        "//rust/settings:extra_rustc_env": ["RUSTC_BOOTSTRAP=1"] if attr.windows else [],
+        "//rust/settings:extra_rustc_flag": ["-Ctarget-feature=+sha"] if attr.windows else [],
+        "//rust/settings:extra_rustc_flags": ["-Ctarget-feature=+aes", "-Zshare-generics=y"] if attr.windows else [],
         "//rust/settings:rustc_output_diagnostics": attr.capture_diagnostics,
     }
 
@@ -63,6 +70,9 @@ _query_configuration = transition(
         "//command_line_option:extra_toolchains",
         "//rust/settings:toolchain_generated_sysroot",
         "//rust/settings:error_format",
+        "//rust/settings:extra_rustc_env",
+        "//rust/settings:extra_rustc_flag",
+        "//rust/settings:extra_rustc_flags",
         "//rust/settings:rustc_output_diagnostics",
     ],
 )

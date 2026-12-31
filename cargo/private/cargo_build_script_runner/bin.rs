@@ -88,6 +88,7 @@ fn run_buildrs() -> Result<(), String> {
         stderr_path,
         input_dep_env_paths,
         target_rustc_flags,
+        target_rustc_env,
         cargo_manifest_maker,
         allow_build_script_to_detect_nonhermetic_paths,
     } = Args::parse();
@@ -130,7 +131,11 @@ fn run_buildrs() -> Result<(), String> {
         .iter()
         .map(|flag| flag.replace("${pwd}", &exec_root.to_string_lossy()))
         .collect();
-    let target_env_vars = get_target_env_vars(&rustc_env, &target_rustc_flags)
+    let target_rustc_env: Vec<_> = target_rustc_env
+        .into_iter()
+        .map(|(key, value)| (key, value.replace("${pwd}", &exec_root.to_string_lossy())))
+        .collect();
+    let target_env_vars = get_target_env_vars(&rustc_env, &target_rustc_flags, target_rustc_env)
         .expect("Error getting target env vars from rustc");
 
     let script_path = exec_root.join(&progname);
@@ -439,6 +444,7 @@ struct Args {
     stderr_path: Option<String>,
     input_dep_env_paths: Vec<String>,
     target_rustc_flags: Vec<String>,
+    target_rustc_env: Vec<(String, String)>,
     cargo_manifest_maker: RunfilesMaker,
     allow_build_script_to_detect_nonhermetic_paths: bool,
 }
@@ -468,6 +474,7 @@ impl Args {
         let mut stderr_path = None;
         let mut input_dep_env_paths = Vec::new();
         let mut target_rustc_flags = Vec::new();
+        let mut target_rustc_env = Vec::new();
         let mut cargo_manifest_maker: Result<RunfilesMaker, String> =
             Err("Argument `cargo_manifest_args` not provided".to_owned());
         let mut allow_build_script_to_detect_nonhermetic_paths = false;
@@ -501,6 +508,11 @@ impl Args {
                 input_dep_env_paths.push(arg.split_off("--input_dep_env_path=".len()));
             } else if arg.starts_with("--target_rustc_flag=") {
                 target_rustc_flags.push(arg.split_off("--target_rustc_flag=".len()));
+            } else if let Some(variable) = arg.strip_prefix("--target_rustc_env=") {
+                let (key, value) = variable
+                    .split_once('=')
+                    .expect("`--target_rustc_env` requires KEY=VALUE");
+                target_rustc_env.push((key.to_owned(), value.to_owned()));
             } else if arg.starts_with("--cargo_manifest_args=") {
                 cargo_manifest_maker = Ok(RunfilesMaker::from_param_file(
                     &arg.split_off("--cargo_manifest_args=".len()),
@@ -525,6 +537,7 @@ impl Args {
             stderr_path,
             input_dep_env_paths,
             target_rustc_flags,
+            target_rustc_env,
             cargo_manifest_maker: cargo_manifest_maker.unwrap(),
             allow_build_script_to_detect_nonhermetic_paths,
         }
@@ -534,6 +547,7 @@ impl Args {
 fn get_target_env_vars<P: AsRef<Path>>(
     rustc: &P,
     target_rustc_flags: &[String],
+    target_rustc_env: Vec<(String, String)>,
 ) -> Result<BTreeMap<String, String>, String> {
     // As done by Cargo when constructing a cargo::core::compiler::build_context::target_info::TargetInfo.
     let output = Command::new(rustc.as_ref())
@@ -543,6 +557,7 @@ fn get_target_env_vars<P: AsRef<Path>>(
             env::var("TARGET").expect("missing TARGET")
         ))
         .args(target_rustc_flags)
+        .envs(target_rustc_env)
         .output()
         .map_err(|err| format!("Error running rustc to get target information: {err}"))?;
     if !output.status.success() {

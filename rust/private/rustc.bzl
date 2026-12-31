@@ -50,6 +50,7 @@ load(":rustc_resource_set.bzl", "get_rustc_resource_set", "is_codegen_units_enab
 load(":stamp.bzl", "is_stamping_enabled")
 load(
     ":utils.bzl",
+    "can_build_metadata",
     "expand_dict_value_locations",
     "expand_list_element_locations",
     "find_cc_toolchain",
@@ -1846,12 +1847,7 @@ def construct_arguments(
     if toolchain._rename_first_party_crates:
         env["RULES_RUST_THIRD_PARTY_DIR"] = toolchain._third_party_dir
 
-    # extra_rustc_env applies to the target configuration, not the exec configuration.
-    if hasattr(ctx.attr, "_extra_rustc_env") and not is_exec_configuration(ctx):
-        env.update(ctx.attr._extra_rustc_env[ExtraRustcEnvInfo].extra_rustc_env)
-
-    if hasattr(ctx.attr, "_extra_exec_rustc_env") and is_exec_configuration(ctx):
-        env.update(ctx.attr._extra_exec_rustc_env[ExtraExecRustcEnvInfo].extra_exec_rustc_env)
+    env.update(collect_configuration_rustc_env(ctx))
 
     if toolchain._bootstrapping and remap_path_prefix != None:
         # -Zremap-cwd-prefix is unstable. Respect explicit RUSTC_BOOTSTRAP values;
@@ -2060,6 +2056,23 @@ def collect_configuration_rustc_flags(ctx, toolchain):
 
     return flags
 
+def collect_configuration_rustc_env(ctx):
+    """Gather the environment variables that the build settings add to rustc.
+
+    Args:
+        ctx (ctx): The current rule's context object.
+
+    Returns:
+        Dict[str, str]: The variables for the current configuration.
+    """
+    if is_exec_configuration(ctx):
+        if hasattr(ctx.attr, "_extra_exec_rustc_env"):
+            return ctx.attr._extra_exec_rustc_env[ExtraExecRustcEnvInfo].extra_exec_rustc_env
+    elif hasattr(ctx.attr, "_extra_rustc_env"):
+        return ctx.attr._extra_rustc_env[ExtraRustcEnvInfo].extra_rustc_env
+
+    return {}
+
 def collect_cfg_query_rustc_flags(ctx, toolchain):
     """Prepare configuration-wide flags for rustc's source-free cfg query.
 
@@ -2090,6 +2103,37 @@ def collect_cfg_query_rustc_flags(ctx, toolchain):
         elif not flag.startswith(("--json=", "--error-format=")):
             query_flags.append(flag)
     return query_flags
+
+def collect_cfg_query_rustc_env(ctx, toolchain, rustc_flags):
+    """Prepare the environment variables for rustc's source-free cfg query.
+
+    Args:
+        ctx (ctx): The current rule's context object.
+        toolchain (rust_toolchain): The current Rust toolchain.
+        rustc_flags (List[str]): The flags of the query.
+
+    Returns:
+        Dict[str, str]: The variables that the query needs in addition to the action's.
+    """
+    env = collect_configuration_rustc_env(ctx)
+
+    # `rustc_compile_action` sets RUSTC_BOOTSTRAP for libraries with metadata, so
+    # they accept `-Z` flags on stable. The query needs it only for such flags;
+    # otherwise it would just add unstable cfgs to the output.
+    if (
+        any([flag.startswith("-Z") for flag in rustc_flags]) and
+        toolchain.channel != "nightly" and
+        can_build_metadata(toolchain, ctx, "rlib") and
+        not _user_manages_bootstrap(
+            ctx,
+            None,
+            ctx.configuration.default_shell_env | env,
+            collect_configuration_rustc_flags(ctx, toolchain),
+        )
+    ):
+        return env | {"RUSTC_BOOTSTRAP": "1"}
+
+    return env
 
 def setup_zself_profile(ctx, crate_info):
     """Sets up rustc self-profiling if enabled by zself_profile_events.

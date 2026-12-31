@@ -13,6 +13,7 @@ load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
 # buildifier: disable=bzl-visibility
 load(
     "//rust/private:rustc.bzl",
+    "collect_cfg_query_rustc_env",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
     "get_linker_and_args",
@@ -740,7 +741,12 @@ def _cargo_build_script_impl(ctx):
             map_each = _get_dirname,
             format_each = "--target_rustc_flag=--sysroot=%s",
         )
-    args.add_all(collect_cfg_query_rustc_flags(ctx, toolchain), format_each = "--target_rustc_flag=%s")
+    cfg_query_flags = collect_cfg_query_rustc_flags(ctx, toolchain)
+    args.add_all(cfg_query_flags, format_each = "--target_rustc_flag=%s")
+    args.add_all(
+        ["{}={}".format(key, value) for key, value in collect_cfg_query_rustc_env(ctx, toolchain, cfg_query_flags).items()],
+        format_each = "--target_rustc_env=%s",
+    )
     args.add(script, format = "--script=%s")
     args.add(links, format = "--links=%s")
     args.add_all([out_dir], format_each = "--out_dir=%s", expand_directories = False)
@@ -1005,6 +1011,9 @@ cargo_build_script = rule(
         "version": attr.string(
             doc = "The semantic version (semver) of the crate",
         ),
+        "_always_enable_metadata_output_groups": attr.label(
+            default = Label("//rust/settings:always_enable_metadata_output_groups"),
+        ),
         "_cargo_build_script_runner": attr.label(
             executable = True,
             allow_files = True,
@@ -1028,6 +1037,24 @@ cargo_build_script = rule(
         ),
         "_experimental_symlink_execroot": attr.label(
             default = Label("//cargo/settings:experimental_symlink_execroot"),
+        ),
+        "_extra_exec_rustc_env": attr.label(
+            default = Label("//rust/settings:extra_exec_rustc_env"),
+        ),
+        "_extra_exec_rustc_flag": attr.label(
+            default = Label("//rust/settings:extra_exec_rustc_flag"),
+        ),
+        "_extra_exec_rustc_flags": attr.label(
+            default = Label("//rust/settings:extra_exec_rustc_flags"),
+        ),
+        "_extra_rustc_env": attr.label(
+            default = Label("//rust/settings:extra_rustc_env"),
+        ),
+        "_extra_rustc_flag": attr.label(
+            default = Label("//rust/settings:extra_rustc_flag"),
+        ),
+        "_extra_rustc_flags": attr.label(
+            default = Label("//rust/settings:extra_rustc_flags"),
         ),
         "_llvm_ar": attr.label(
             allow_single_file = True,
