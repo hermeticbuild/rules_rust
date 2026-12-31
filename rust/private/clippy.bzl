@@ -123,7 +123,8 @@ def rust_clippy_action(
         clippy_diagnostics_file = None,
         captured_exit_code_file = None,
         rust_toolchain = None,
-        clippy_toolchain = None):
+        clippy_toolchain = None,
+        process_wrapper = None):
     """Run clippy with the specified parameters.
 
     Clippy comes from `clippy_executable` when set, run from the `rust_toolchain`'s
@@ -147,6 +148,7 @@ def rust_clippy_action(
         captured_exit_code_file (File): File to write clippy's exit code to. If set, the process wrapper exits successfully even when clippy fails.
         rust_toolchain (ToolchainInfo, optional): The compiler toolchain for the crate.
         clippy_toolchain (ToolchainInfo, optional): The Clippy driver, sysroot and flags.
+        process_wrapper (File, optional): Overrides the `rust_toolchain`'s process wrapper.
 
     Returns:
         None
@@ -278,7 +280,7 @@ def rust_clippy_action(
     compile_inputs = depset([config], transitive = [compile_inputs])
 
     ctx.actions.run(
-        executable = rust_toolchain.process_wrapper,
+        executable = process_wrapper or rust_toolchain.process_wrapper,
         inputs = compile_inputs,
         outputs = outputs + [x for x in [clippy_diagnostics_file] if x],
         env = env,
@@ -345,6 +347,9 @@ def _clippy_aspect_impl(target, ctx):
         extra_clippy_flags = clippy_flags,
         error_format = error_format,
         clippy_diagnostics_file = clippy_diagnostics,
+        # The bootstrapping toolchain's process wrapper only runs a command, so
+        # it cannot write the touch, stderr or diagnostics files Clippy needs.
+        process_wrapper = ctx.executable._process_wrapper if rust_toolchain._bootstrapping else None,
     )
 
     clippy_checks = [file for file in [clippy_out, clippy_success_marker] if file != None]
@@ -403,6 +408,12 @@ rust_clippy_aspect = aspect(
         ),
         "_per_crate_rustc_flag": attr.label(
             default = Label("//rust/settings:per_crate_rustc_flag"),
+        ),
+        "_process_wrapper": attr.label(
+            doc = "The process wrapper for crates built with the bootstrapping toolchain, such as `rust_binary_without_process_wrapper`",
+            default = Label("//util/process_wrapper"),
+            executable = True,
+            cfg = "exec",
         ),
     },
     provides = [ClippyInfo],
