@@ -100,7 +100,22 @@ linker flags, search paths and dependency metadata. For instance, emit
 files configured. Build scripts reading a matching `dep_env` also keep
 configured paths, even when they only forward a `DEP_*` value.
 
-User `rustc_env_files` are separate and still keep a compiler configured.
+With path mapping enabled, both source and generated `rustc_env_files` must
+work in either layout. Values like `MODE=release` are safe. Bazel doesn't
+rewrite paths inside files, and the writer and compiler can use different
+layouts even in one build.
+
+For a generated file that Rust reads at compile time, remove the key from
+the env file and let the compiler action resolve the path instead.
+
+```starlark
+compile_data = [":asset"],
+rustc_env = {"ASSET": "$(execpath :asset)"},
+```
+
+If the writer always emits configured paths, you can instead set
+`tags = ["no-rust-path-mapping"]` on the consuming crate. This only works
+if the writer itself never uses mapped paths.
 
 ## Toolchain
 
