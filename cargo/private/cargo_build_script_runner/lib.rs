@@ -21,6 +21,8 @@ use std::process::{Command, Output};
 pub const SUPPRESS_WARNINGS_ENV: &str = "RULES_RUST_SUPPRESS_BUILD_SCRIPT_WARNINGS";
 
 pub mod cargo_manifest_dir;
+#[path = "../../../util/process_wrapper/cargo_roots.rs"]
+mod cargo_roots;
 pub mod vfs_overlay;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -327,6 +329,7 @@ impl BuildScriptOutput {
         outputs: &[BuildScriptOutput],
         exec_root: &str,
         out_dir: &str,
+        directive_path_roots: &[String],
     ) -> CompileAndLinkFlags {
         let mut compile_flags = Vec::new();
         let mut link_flags = Vec::new();
@@ -352,7 +355,13 @@ impl BuildScriptOutput {
                     bin_link_flags.push(format!("{name}=-Clink-arg={flag}"));
                 }
                 BuildScriptOutput::LinkLib(e) => link_flags.push(format!("-l{e}")),
-                BuildScriptOutput::LinkSearch(e) => link_search_paths.push(format!("-L{e}")),
+                BuildScriptOutput::LinkSearch(e) => {
+                    let arg = format!("-L{e}");
+                    let encoded = Self::encode_link_search(&arg, exec_root, directive_path_roots);
+                    link_search_paths.push(
+                        encoded.unwrap_or_else(|| Self::redact_paths(&arg, exec_root, out_dir)),
+                    );
+                }
                 _ => {}
             }
         }
@@ -360,11 +369,7 @@ impl BuildScriptOutput {
         CompileAndLinkFlags {
             compile_flags: compile_flags.join("\n"),
             link_flags: Self::redact_paths(&link_flags.join("\n"), exec_root, out_dir),
-            link_search_paths: Self::redact_paths(
-                &link_search_paths.join("\n"),
-                exec_root,
-                out_dir,
-            ),
+            link_search_paths: link_search_paths.join("\n"),
             cdylib_link_flags: Self::redact_paths(
                 &cdylib_link_flags.join("\n"),
                 exec_root,
@@ -372,6 +377,35 @@ impl BuildScriptOutput {
             ),
             bin_link_flags: Self::redact_paths(&bin_link_flags.join("\n"), exec_root, out_dir),
         }
+    }
+
+    /// Only rebind a leading absolute path with the same spelling as the
+    /// execroot and Bazel's generated data directory. Relative paths, changed
+    /// separators, symlink aliases, paths escaping the directory and embedded
+    /// paths retain the existing redaction and may remain layout-dependent.
+    fn encode_link_search(arg: &str, exec_root: &str, roots: &[String]) -> Option<String> {
+        let (prefix, path) = cargo_roots::search_path(arg)?;
+        let path = path
+            .strip_prefix(exec_root)?
+            .strip_prefix(std::path::is_separator)?;
+        roots.iter().enumerate().find_map(|(index, root)| {
+            let suffix = path.strip_prefix(root)?;
+            if !cargo_roots::is_within_root(suffix) {
+                return None;
+            }
+            let suffix = Self::redact_dir_suffix(suffix, exec_root);
+            Some(format!("{prefix}${{pwd}}/${{cargo_data:{index}}}{suffix}"))
+        })
+    }
+
+    // Keep the separator even if the relative path starts with the same
+    // components as the execroot.
+    fn redact_dir_suffix(suffix: &str, exec_root: &str) -> String {
+        if suffix.is_empty() {
+            return String::new();
+        }
+        let (separator, relative) = suffix.split_at(1);
+        format!("{separator}{}", Self::redact_exec_root(relative, exec_root))
     }
 
     fn redact_exec_root(value: &str, exec_root: &str) -> String {
@@ -471,7 +505,7 @@ mod tests {
             "FOO=BAR\nBAR=FOO\nSOME_PATH=${pwd}/beep\nno_trailing_newline=true".to_owned()
         );
         assert_eq!(
-            BuildScriptOutput::outputs_to_flags(&result, "/some/absolute/path", ""),
+            BuildScriptOutput::outputs_to_flags(&result, "/some/absolute/path", "", &[]),
             CompileAndLinkFlags {
                 // -Lblah was output as a rustc-flags, so even though it probably _should_ be a link
                 // flag, we don't treat it like one.
@@ -522,7 +556,7 @@ non-assignment-instructions-are-ignored",
              cargo::rustc-link-arg-bins=-after",
         );
         let result = BuildScriptOutput::outputs_from_reader(BufReader::new(buff), false);
-        let flags = BuildScriptOutput::outputs_to_flags(&result, "/exec", "out");
+        let flags = BuildScriptOutput::outputs_to_flags(&result, "/exec", "out", &[]);
         assert_eq!(
             flags.cdylib_link_flags,
             "-Clink-arg=-first\n-Clink-arg=-second"
@@ -717,6 +751,7 @@ cargo::rustc-link-search=/abs/exec_root/other/path
                 &result,
                 "/abs/exec_root",
                 "bazel-out/cfg/bin/pkg/_bs.out_dir",
+                &[],
             ),
             CompileAndLinkFlags {
                 compile_flags:
@@ -726,6 +761,37 @@ cargo::rustc-link-search=/abs/exec_root/other/path
                 cdylib_link_flags: "".to_owned(),
                 bin_link_flags: "".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn link_search_paths_refer_to_generated_data_by_index() {
+        let lines = "cargo:rustc-link-search=/exec/b/tree/lib=one\n\
+                     cargo::rustc-link-search=native=/exec/a/tree\n\
+                     cargo:rustc-link-search=dependency=/exec/a/tree/lib/../other\n\
+                     cargo:rustc-link-search=framework=/exec/b/tree/with spaces/\n\
+                     cargo:rustc-link-search=crate=/exec/b/tree/lib\n\
+                     cargo:rustc-link-search=all=/exec/a/tree/exec/lib\n\
+                     cargo:rustc-link-search=a/tree/lib\n\
+                     cargo:rustc-link-search=/exec/a/tree.other\n\
+                     cargo:rustc-link-search=/exec/a/tree/../sibling\n\
+                     cargo:rustc-link-search=/exec/own/lib";
+        let outputs =
+            BuildScriptOutput::outputs_from_reader(BufReader::new(lines.as_bytes()), false);
+        let roots = ["a/tree".to_owned(), "b/tree".to_owned()];
+        let flags = BuildScriptOutput::outputs_to_flags(&outputs, "/exec", "own", &roots);
+        assert_eq!(
+            flags.link_search_paths,
+            "-L${pwd}/${cargo_data:1}/lib=one\n\
+             -Lnative=${pwd}/${cargo_data:0}\n\
+             -Ldependency=${pwd}/${cargo_data:0}/lib/../other\n\
+             -Lframework=${pwd}/${cargo_data:1}/with spaces/\n\
+             -Lcrate=${pwd}/${cargo_data:1}/lib\n\
+             -Lall=${pwd}/${cargo_data:0}/exec/lib\n\
+             -La/tree/lib\n\
+             -L${pwd}/a/tree.other\n\
+             -L${pwd}/a/tree/../sibling\n\
+             -L${pwd}/${out_dir}/lib"
         );
     }
 

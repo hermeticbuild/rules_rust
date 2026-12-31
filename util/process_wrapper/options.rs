@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::exit;
 
+use crate::cargo_roots::{is_within_root, search_path};
 use crate::flags::{FlagParseError, Flags, ParseOutcome};
 use crate::rustc;
 use crate::util::*;
@@ -69,6 +70,8 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut prepend_path_raw = None;
     let mut arg_file_raw = None;
     let mut arg_file_out_dir_raw = None;
+    let mut cargo_file_roots = None;
+    let mut cargo_roots = None;
     let mut bin_arg_file_raw = None;
     let mut cargo_bin_name = None;
     let mut check_output_for_working_dir_raw = None;
@@ -118,6 +121,16 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         "--arg-file-out-dir",
         "FILE DIR: resolve a transitive argument file against its build script's OUT_DIR.",
         &mut arg_file_out_dir_raw,
+    );
+    flags.define_repeated_flag(
+        "--cargo-file-roots",
+        "FILE IDS: ordered directory IDs used by this Cargo search file.",
+        &mut cargo_file_roots,
+    );
+    flags.define_repeated_flag(
+        "--cargo-root",
+        "input:ID:PATH: a Cargo directory available to this compiler action.",
+        &mut cargo_roots,
     );
     flags.define_repeated_flag(
         "--bin-arg-file",
@@ -279,6 +292,8 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut file_arguments = args_from_file(
         arg_file_raw.unwrap_or_default(),
         &arg_file_out_dir_raw.unwrap_or_default(),
+        &cargo_file_roots.unwrap_or_default(),
+        &cargo_roots.unwrap_or_default(),
     )?;
     if let Some(paths) = bin_arg_file_raw {
         let name = cargo_bin_name
@@ -289,7 +304,10 @@ pub(crate) fn options() -> Result<Options, OptionError> {
                     "--bin-arg-file requires a nonempty --cargo-bin-name".to_owned(),
                 )
             })?;
-        file_arguments.extend(select_binary_args(args_from_file(paths, &[])?, name)?);
+        file_arguments.extend(select_binary_args(
+            args_from_file(paths, &[], &[], &[])?,
+            name,
+        )?);
     }
     // Process --copy-output
     let copy_output = copy_output_raw
@@ -399,40 +417,131 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     })
 }
 
-fn args_from_file(paths: Vec<String>, bindings: &[String]) -> Result<Vec<String>, OptionError> {
-    let mut file_dirs = HashMap::new();
+fn file_bindings<'a, T: PartialEq>(
+    bindings: &'a [String],
+    usage: &str,
+    parse: impl Fn(&'a str) -> Result<T, OptionError>,
+) -> Result<HashMap<&'a str, Option<T>>, OptionError> {
+    let mut files = HashMap::new();
     for pair in bindings.chunks(2) {
-        let [path, dir] = pair else {
-            return Err(OptionError::Generic(
-                "--arg-file-out-dir requires FILE DIR".into(),
-            ));
+        let [path, value] = pair else {
+            return Err(OptionError::Generic(usage.into()));
         };
         // Shared files are fine unless a token actually needs a unique owner.
-        let owner = file_dirs.entry(path).or_insert(Some(dir));
-        if *owner != Some(dir) {
-            *owner = None;
+        let value = parse(value)?;
+        files
+            .entry(path.as_str())
+            .and_modify(|owner: &mut Option<T>| {
+                if owner.as_ref() != Some(&value) {
+                    *owner = None;
+                }
+            })
+            .or_insert(Some(value));
+    }
+    Ok(files)
+}
+
+fn root_index(id: &str) -> Result<usize, OptionError> {
+    let invalid = || OptionError::Generic(format!("invalid Cargo directory index {id:?}"));
+    if id.starts_with('+') || id.len() > 1 && id.starts_with('0') {
+        return Err(invalid());
+    }
+    id.parse().map_err(|_| invalid())
+}
+
+// Only an owned search file can contain a directory reference. A valid
+// position with no matching input denotes a search that cannot succeed in
+// the sandbox. Skip it even in local builds where an undeclared archive
+// might be visible. A mapped name could select another configuration's file.
+fn resolve_search(
+    file: &str,
+    arg: String,
+    ids: Option<&[usize]>,
+    inputs: &HashMap<usize, &str>,
+) -> Result<Option<String>, OptionError> {
+    let Some((prefix, path)) = search_path(&arg) else {
+        return Ok(Some(arg));
+    };
+    let Some(reference) = path.strip_prefix("${pwd}/${cargo_data:") else {
+        return Ok(Some(arg));
+    };
+    let (index, suffix) = reference.split_once('}').ok_or_else(|| {
+        OptionError::Generic(format!("unterminated Cargo directory reference in {file}"))
+    })?;
+    if !suffix.is_empty() && !suffix.starts_with(std::path::is_separator) {
+        return Ok(Some(arg));
+    }
+    if !is_within_root(suffix) {
+        return Err(OptionError::Generic(format!(
+            "search path escapes Cargo directory in {file}"
+        )));
+    }
+    let ids = ids
+        .ok_or_else(|| OptionError::Generic(format!("conflicting Cargo directories for {file}")))?;
+    let id = ids.get(root_index(index)?).ok_or_else(|| {
+        OptionError::Generic(format!("unknown Cargo directory {index} in {file}"))
+    })?;
+    Ok(inputs
+        .get(id)
+        .map(|path| format!("{prefix}${{pwd}}/{path}{suffix}")))
+}
+
+fn args_from_file(
+    paths: Vec<String>,
+    bindings: &[String],
+    cargo_file_roots: &[String],
+    cargo_roots: &[String],
+) -> Result<Vec<String>, OptionError> {
+    let file_dirs = file_bindings(bindings, "--arg-file-out-dir requires FILE DIR", Ok)?;
+    let file_roots = file_bindings(
+        cargo_file_roots,
+        "--cargo-file-roots requires FILE IDS",
+        |ids| {
+            ids.split(',')
+                .map(root_index)
+                .collect::<Result<Vec<_>, _>>()
+        },
+    )?;
+    let mut inputs = HashMap::new();
+    for root in cargo_roots {
+        let (id, dir) = root
+            .strip_prefix("input:")
+            .and_then(|s| s.split_once(':'))
+            .ok_or_else(|| OptionError::Generic("--cargo-root requires input:ID:PATH".into()))?;
+        if *inputs.entry(root_index(id)?).or_insert(dir) != dir {
+            return Err(OptionError::Generic(format!(
+                "conflicting Cargo directory {id}"
+            )));
         }
     }
 
     let mut args = vec![];
     for path in paths.iter() {
-        let mut lines = read_file_to_array(path).map_err(|err| {
+        let lines = read_file_to_array(path).map_err(|err| {
             OptionError::Generic(format!(
                 "{} while processing args from file paths: {:?}",
                 err, paths
             ))
         })?;
-        if let Some(owner) = file_dirs.get(path) {
-            for line in &mut lines {
+        let owner = file_dirs.get(path.as_str());
+        let roots = file_roots.get(path.as_str());
+        for mut line in lines {
+            if let Some(ids) = roots {
+                let Some(resolved) = resolve_search(path, line, ids.as_deref(), &inputs)? else {
+                    continue;
+                };
+                line = resolved;
+            }
+            if let Some(owner) = owner {
                 if line.contains("${out_dir}") {
                     let dir = owner.ok_or_else(|| {
                         OptionError::Generic(format!("ambiguous OUT_DIR for {path}"))
                     })?;
-                    *line = line.replace("${out_dir}", dir);
+                    line = line.replace("${out_dir}", dir);
                 }
             }
+            args.push(line);
         }
-        args.append(&mut lines);
     }
     Ok(args)
 }
@@ -616,6 +725,54 @@ fn prepend_path(dir: &Path, existing: Option<&str>) -> Result<String, OptionErro
 mod test {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn cargo_searches_use_file_local_positions_and_skip_absent_inputs() {
+        let tmp = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
+        let first = tmp.join("first.linksearchpaths").display().to_string();
+        let second = tmp.join("second.linksearchpaths").display().to_string();
+        std::fs::write(
+            &first,
+            "-Lnative=${pwd}/${cargo_data:0}/lib\n-L${pwd}/${cargo_data:1}/lib/../lib=a\n-Lmanual",
+        )
+        .unwrap();
+        std::fs::write(&second, "-Lframework=${pwd}/${cargo_data:0}").unwrap();
+        let files = vec![first.clone(), second.clone()];
+        let bindings = [first, "0,1".into(), second, "2,1".into()];
+        let inputs = ["input:2:second".into(), "input:1:first:x y".into()];
+        let args = args_from_file(files.clone(), &[], &bindings, &inputs).unwrap();
+        assert_eq!(
+            args,
+            [
+                "-L${pwd}/first:x y/lib/../lib=a",
+                "-Lmanual",
+                "-Lframework=${pwd}/second",
+            ]
+        );
+        let mut conflicting = bindings.to_vec();
+        conflicting.extend([files[0].clone(), "1,0".into()]);
+        assert!(args_from_file(files, &[], &conflicting, &inputs).is_err());
+    }
+
+    #[test]
+    fn invalid_cargo_searches_are_never_silently_omitted() {
+        let resolve = |arg: &str| resolve_search("search", arg.into(), Some(&[0]), &HashMap::new());
+        for arg in [
+            "-L${pwd}/${cargo_data:1}",
+            "-L${pwd}/${cargo_data:+0}",
+            "-L${pwd}/${cargo_data:0",
+            "-L${pwd}/${cargo_data:0}/../other",
+        ] {
+            assert!(resolve(arg).is_err(), "{}", arg);
+        }
+        for arg in [
+            "-L${pwd}/${cargo_data:0}suffix",
+            "-Lunknown=${pwd}/${cargo_data:0}",
+            "-Cfoo=${pwd}/${cargo_data:0}",
+        ] {
+            assert_eq!(resolve(arg).unwrap().as_deref(), Some(arg));
+        }
+    }
 
     #[test]
     fn test_prepend_path() {

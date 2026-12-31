@@ -76,9 +76,37 @@ def cross_crate_out_dir_files_test_suite(name):
         targets = [":bin_link"],
     )
 
+    # The archive belongs to another action. Its directory is available
+    # as data, and the only search path comes from data_link_build_script.
+    cargo_build_script(
+        name = "data_link_build_script",
+        srcs = ["data_link_build.rs"],
+        data = [":lib_build_script"],
+        build_script_env = {"NATIVE_DIR": "$(execpath :lib_build_script)"},
+        tags = ["manual"],
+    )
+
+    # Under --experimental_output_paths=strip, map just this reader so it
+    # must resolve the archive independently of the build script's paths.
+    rust_library(
+        name = "data_link",
+        srcs = ["lib.rs"],
+        deps = [":data_link_build_script"],
+        tags = [
+            "manual",
+            "supports-path-mapping",
+        ],
+    )
+
+    build_test(
+        name = "data_link_test",
+        targets = [":data_link"],
+    )
+
     native.test_suite(
         name = name,
         tests = [
+            ":data_link_test",
             ":transitive_link_test",
             ":transitive_out_dir_subst_test",
         ],

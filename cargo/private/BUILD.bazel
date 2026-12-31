@@ -7,6 +7,12 @@ exports_files(
 )
 
 config_setting(
+    name = "strip_output_paths",
+    values = {"experimental_output_paths": "strip"},
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
     name = "compilation_mode_dbg",
     values = {"compilation_mode": "dbg"},
     visibility = ["//visibility:public"],
