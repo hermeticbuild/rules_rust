@@ -1,6 +1,7 @@
 """A module defining rustfmt rules"""
 
 load(":common.bzl", "rust_common")
+load(":providers.bzl", "ProcMacroExecInfo")
 load(
     ":lint_test.bzl",
     "LINT_TEST_COMMON_ATTRS",
@@ -134,6 +135,15 @@ def _rustfmt_aspect_impl(target, ctx):
         if hasattr(target[OutputGroupInfo], "rustfmt_checks"):
             return []
 
+    if ProcMacroExecInfo in target:
+        # A forwarder has no `srcs` of its own, so the crate in `actual` is checked instead.
+        actual = ctx.rule.attr.actual
+        if type(actual) == "list":
+            actual = actual[0]
+        if OutputGroupInfo in actual and hasattr(actual[OutputGroupInfo], "rustfmt_checks"):
+            return [OutputGroupInfo(rustfmt_checks = actual[OutputGroupInfo].rustfmt_checks)]
+        return []
+
     if RustfmtTargetInfo not in target:
         return []
 
@@ -152,6 +162,7 @@ def _rustfmt_aspect_impl(target, ctx):
 
 rustfmt_aspect = aspect(
     implementation = _rustfmt_aspect_impl,
+    attr_aspects = ["actual"],
     doc = """\
 This aspect is used to gather information about a crate for use in rustfmt and perform rustfmt checks
 
@@ -205,10 +216,10 @@ def _rustfmt_test_impl(ctx):
 
 _rustfmt_test_aspect = aspect(
     implementation = _rustfmt_test_aspect_impl,
-    attr_aspects = ["deps", "proc_macro_deps", "crate"],
+    attr_aspects = ["deps", "proc_macro_deps", "crate", "actual"],
     requires = [rustfmt_aspect],
     provides = [RustfmtTestInfo],
-    doc = "Walks `deps`/`proc_macro_deps`/`crate` and rolls up the markers produced by `rustfmt_aspect` into a transitive `RustfmtTestInfo`.",
+    doc = "Walks `deps`/`proc_macro_deps`/`crate`/`actual` and rolls up the markers produced by `rustfmt_aspect` into a transitive `RustfmtTestInfo`.",
 )
 
 rustfmt_test = rule(

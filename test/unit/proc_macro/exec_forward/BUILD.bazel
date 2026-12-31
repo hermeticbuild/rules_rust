@@ -1,0 +1,157 @@
+load("//rust:defs.bzl", "rust_clippy_test", "rust_doc_test", "rust_library", "rust_proc_macro", "rust_test", "rustfmt_test")
+load("//rust/private:rust.bzl", raw_rust_proc_macro = "rust_proc_macro")
+load(":exec_forward_test.bzl", "exec_forward_test_suite", "transitioned_forwarder")
+
+rust_library(
+    name = "plain",
+    srcs = ["plain.rs"],
+    edition = "2021",
+)
+
+rust_library(
+    name = "macro_dep",
+    srcs = ["macro_dep.rs"],
+    edition = "2021",
+)
+
+genrule(
+    name = "answer_macro_data",
+    outs = ["answer_macro_data.txt"],
+    cmd = "echo data > $@",
+)
+
+rust_proc_macro(
+    name = "answer_macro",
+    srcs = ["answer_macro.rs"],
+    data = [":answer_macro_data"],
+    edition = "2021",
+    deps = [":macro_dep"],
+)
+
+genrule(
+    name = "generated_src",
+    outs = ["generated.rs"],
+    cmd = "echo '// generated' > $@",
+)
+
+# Every source of a crate with a generated source is copied to the output tree, so the
+# forwarder's `CrateInfo.srcs` holds no source file that rustfmt could check.
+rust_proc_macro(
+    name = "generated_srcs_macro",
+    srcs = [
+        "answer_macro.rs",
+        ":generated_src",
+    ],
+    crate_root = "answer_macro.rs",
+    edition = "2021",
+    deps = [":macro_dep"],
+)
+
+rust_library(
+    name = "user",
+    srcs = ["user.rs"],
+    edition = "2021",
+    deps = [
+        ":answer_macro",
+        ":plain",
+    ],
+)
+
+# The way proc macros were listed before they forwarded themselves.
+rust_library(
+    name = "proc_macro_deps_user",
+    srcs = ["user.rs"],
+    crate_name = "user",
+    edition = "2021",
+    proc_macro_deps = [":answer_macro"],
+    deps = [":plain"],
+)
+
+rust_doc_test(
+    name = "user_doc_test",
+    crate = ":user",
+    tags = ["manual"],
+)
+
+rust_test(
+    name = "answer_macro_test",
+    crate = ":answer_macro",
+    tags = ["manual"],
+)
+
+rust_clippy_test(
+    name = "user_clippy_test",
+    tags = ["manual"],
+    targets = [":user"],
+    transitive = True,
+)
+
+rustfmt_test(
+    name = "user_rustfmt_test",
+    tags = ["manual"],
+    targets = [":user"],
+    transitive = True,
+)
+
+# A proc macro without a forwarder must come through the exec-configured `proc_macro_deps`.
+raw_rust_proc_macro(
+    name = "raw_macro",
+    srcs = ["answer_macro.rs"],
+    crate_name = "answer_macro",
+    edition = "2021",
+    proc_macro_deps = [],
+    tags = ["manual"],
+    deps = [":macro_dep"],
+)
+
+rust_library(
+    name = "raw_in_deps_user",
+    srcs = ["user.rs"],
+    crate_name = "user",
+    edition = "2021",
+    tags = ["manual"],
+    deps = [
+        ":plain",
+        ":raw_macro",
+    ],
+)
+
+rust_library(
+    name = "raw_in_proc_macro_deps_user",
+    srcs = ["user.rs"],
+    crate_name = "user",
+    edition = "2021",
+    proc_macro_deps = [":raw_macro"],
+    tags = ["manual"],
+    deps = [":plain"],
+)
+
+# A forwarder whose `actual` carries a Starlark transition, so `actual` is a list.
+transitioned_forwarder(
+    name = "transitioned_macro",
+    actual = ":answer_macro",
+    tags = ["manual"],
+)
+
+rust_library(
+    name = "transitioned_user",
+    srcs = ["user.rs"],
+    crate_name = "user",
+    edition = "2021",
+    tags = ["manual"],
+    deps = [
+        ":plain",
+        ":transitioned_macro",
+    ],
+)
+
+rust_clippy_test(
+    name = "transitioned_user_clippy_test",
+    tags = ["manual"],
+    targets = [":transitioned_user"],
+    transitive = True,
+)
+
+exec_forward_test_suite(
+    name = "exec_forward_test_suite",
+)

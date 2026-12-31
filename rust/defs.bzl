@@ -81,6 +81,7 @@ load(
     _rust_library = "rust_library",
     _rust_library_group = "rust_library_group",
     _rust_proc_macro = "rust_proc_macro",
+    _rust_proc_macro_exec = "rust_proc_macro_exec",
     _rust_static_library = "rust_static_library",
     _rust_test = "rust_test",
 )
@@ -110,8 +111,7 @@ def _rule_wrapper(rule, macro_fn = None):
         rule(
             name = name,
             deps = deps + proc_macro_deps,
-            # TODO(zbarsky): This attribute would ideally be called `exec_configured_deps` or similar.
-            proc_macro_deps = deps + proc_macro_deps,
+            proc_macro_deps = proc_macro_deps,
             **kwargs
         )
 
@@ -127,6 +127,73 @@ def _rule_wrapper(rule, macro_fn = None):
         } | ({"source_normalizer": None} if rule == _rust_library else {}),
     )
 
+def _rust_proc_macro_targets(name, visibility, tags, testonly, target_compatible_with, deps, proc_macro_deps, **kwargs):
+    # `<name>` forwards the proc macro built in the exec configuration, so a consumer can list
+    # it in `deps` while its other deps stay in the target configuration.
+    impl = name + "__proc_macro"
+    _rust_proc_macro(
+        name = impl,
+        forwarded_by = name,
+        visibility = visibility,
+        tags = (tags or []) + ([] if "manual" in (tags or []) else ["manual"]),
+        testonly = testonly,
+        target_compatible_with = target_compatible_with,
+        deps = deps + proc_macro_deps,
+        proc_macro_deps = proc_macro_deps,
+        **kwargs
+    )
+    _rust_proc_macro_exec(
+        name = name,
+        actual = ":" + impl,
+        target_actual = ":" + impl,
+        visibility = visibility,
+        tags = tags,
+        testonly = testonly,
+        target_compatible_with = target_compatible_with,
+    )
+
+def _rust_proc_macro_legacy_macro(
+        name,
+        visibility = None,
+        tags = None,
+        testonly = None,
+        target_compatible_with = None,
+        deps = [],
+        proc_macro_deps = [],
+        **kwargs):
+    _rust_proc_macro_targets(
+        name = name,
+        visibility = visibility,
+        tags = tags,
+        testonly = testonly,
+        target_compatible_with = target_compatible_with,
+        deps = deps,
+        proc_macro_deps = proc_macro_deps,
+        **kwargs
+    )
+
+_RUST_PROC_MACRO_DOC = """\
+Builds a Rust proc-macro crate.
+
+`<name>` is a `rust_proc_macro_exec` that forwards the crate built in the exec
+configuration, so it can be listed in the `deps` of any Rust target. The crate
+itself is `<name>__proc_macro`, tagged `manual`. `rust_test`, `rust_doc` and
+`rust_doc_test` with `crate = ":<name>"` use the crate built for the target
+platform.
+"""
+
+def _rust_proc_macro_symbolic_macro(macro_fn):
+    return macro_fn(
+        implementation = _rust_proc_macro_targets,
+        inherit_attrs = _rust_proc_macro,
+        attrs = {
+            "deps": attr.label_list(default = []),
+            "forwarded_by": None,
+            "proc_macro_deps": attr.label_list(default = []),
+        },
+        doc = _RUST_PROC_MACRO_DOC,
+    )
+
 rust_library = _rule_wrapper(_rust_library, bazel_features.globals.macro)
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
@@ -139,7 +206,7 @@ rust_dylib_library = _rule_wrapper(_rust_dylib_library)
 rust_shared_library = _rule_wrapper(_rust_cdylib_library)
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
-rust_proc_macro = _rule_wrapper(_rust_proc_macro)
+rust_proc_macro = _rust_proc_macro_symbolic_macro(bazel_features.globals.macro) if bazel_features.globals.macro else _rust_proc_macro_legacy_macro
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
 rust_binary = _rule_wrapper(_rust_binary, bazel_features.globals.macro)

@@ -20,7 +20,7 @@ load("//rust/private:common.bzl", "rust_common")
 load("//rust/private:providers.bzl", "CrateInfo")
 load("//rust/private:rustdoc.bzl", "rustdoc_compile_action")
 load("//rust/private:rustdoc_toolchain.bzl", "find_rustdoc")
-load("//rust/private:utils.bzl", "dedent", "filter_deps", "find_toolchain", "transform_deps")
+load("//rust/private:utils.bzl", "crate_attr", "dedent", "filter_deps", "find_toolchain", "transform_deps")
 
 def _rust_doc_test_impl(ctx):
     """The implementation for the `rust_doc_test` rule
@@ -37,7 +37,7 @@ def _rust_doc_test_impl(ctx):
     if not rustdoc_toolchain:
         fail("{}: no `rustdoc_toolchain` is registered for the current platform and the `rust_toolchain` has no `rust_doc`".format(ctx.label))
 
-    crate = ctx.attr.crate[rust_common.crate_info]
+    crate = crate_attr(ctx)[rust_common.crate_info]
 
     deps, proc_macro_deps = filter_deps(ctx)
     deps = transform_deps(deps)
