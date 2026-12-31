@@ -88,6 +88,7 @@ SUPPORTED_T2_PLATFORM_TRIPLES = {
 
 _T3_PLATFORM_TRIPLES = {
     "aarch64-unknown-nto-qnx710": _support(std = True, host_tools = False),
+    "aarch64-unknown-qnx": _support(std = True, host_tools = False),
     "avr-none": _support(std = False, host_tools = False),
     "bpfeb-unknown-none": _support(std = False, host_tools = False),
     "bpfel-unknown-none": _support(std = False, host_tools = False),
@@ -96,6 +97,7 @@ _T3_PLATFORM_TRIPLES = {
     "sparc64-unknown-openbsd": _support(std = True, host_tools = True),
     "thumbv6-none-eabi": _support(std = False, host_tools = False),
     "wasm64-unknown-unknown": _support(std = False, host_tools = False),
+    "x86_64-pc-qnx": _support(std = True, host_tools = False),
 }
 
 # The only T3 triples that are supported are ones with at least a stdlib
@@ -181,6 +183,7 @@ _SYSTEM_TO_BUILTIN_SYS_SUFFIX = {
     "none": "none",
     "nto": "qnx",
     "openbsd": "openbsd",
+    "qnx": "qnx",
     "solaris": None,
     "uefi": "uefi",
     "unknown": None,
@@ -205,6 +208,7 @@ _SYSTEM_TO_BINARY_EXT = {
     "nixos": "",
     "none": "",
     "nto": "",
+    "qnx": "",
     "threads": ".wasm",
     "uefi": ".efi",
     # This is currently a hack allowing us to have the proper
@@ -232,6 +236,7 @@ _SYSTEM_TO_STATICLIB_EXT = {
     "nixos": ".a",
     "none": ".a",
     "nto": ".a",
+    "qnx": ".a",
     "threads": ".a",
     "uefi": ".lib",
     "unknown": ".a",
@@ -256,6 +261,7 @@ _SYSTEM_TO_DYLIB_EXT = {
     "nixos": ".so",
     "none": ".so",
     "nto": ".a",
+    "qnx": ".so",
     "threads": ".wasm",
     "uefi": "",  # UEFI doesn't have dynamic linking
     "unknown": ".wasm",
@@ -357,6 +363,7 @@ _SYSTEM_TO_STDLIB_LINKFLAGS = {
     "none": [],
     "nto": [],
     "openbsd": ["-lpthread"],
+    "qnx": [],
     "solaris": ["-lsocket", "-lposix4", "-lpthread", "-lresolv"],
     "uefi": [],
     "unknown": [],
