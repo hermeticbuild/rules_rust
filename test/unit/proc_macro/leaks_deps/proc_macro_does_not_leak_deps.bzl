@@ -105,9 +105,30 @@ def _proc_macro_does_not_leak_lib_deps_impl(ctx):
         asserts.equals(env, 0, len(b_inputs))
         asserts.equals(env, 0, len(b_args))
 
+        # rustc loads the macro and its shared library, but does not link against it.
+        names = [f.basename for f in inputs]
+        asserts.true(env, "libmacro.so" in names, rustc_action.mnemonic + " needs the macro's shared library")
+        asserts.false(env, "libmacro_interface.so" in names)
+        asserts.false(env, "-ldylib=macro_interface" in rustc_action.argv)
+
         asserts.true(env, "--out-dir=" + out_dir in rustc_action.argv, rustc_action.mnemonic + " expected " + out_dir)
 
     return analysistest.end(env)
+
+def _proc_macro_rpath_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    action = [a for a in target.actions if a.mnemonic == "Rustc"][0]
+    [linker_input] = target[rust_common.dep_info].transitive_noncrates.to_list()
+    [lib] = linker_input.libraries
+
+    # The linker reads the interface, but the loader must search the runtime directory.
+    asserts.true(env, lib.interface_library in action.inputs.to_list())
+    runtime_dir = lib.dynamic_library.short_path.rpartition("/")[0]
+    asserts.true(env, any([runtime_dir in arg for arg in action.argv]), "Missing runtime search path for " + runtime_dir)
+    return analysistest.end(env)
+
+proc_macro_rpath_test = analysistest.make(_proc_macro_rpath_impl)
 
 def _macro_with_shared_library(suffix):
     rust_library(
@@ -160,6 +181,12 @@ def _proc_macro_does_not_leak_lib_deps_test():
         target_compatible_with = NOT_WINDOWS,
     )
 
+    proc_macro_rpath_test(
+        name = "proc_macro_rpath_test",
+        target_under_test = ":my_macro",
+        target_compatible_with = NOT_WINDOWS,
+    )
+
 proc_macro_does_not_leak_lib_deps_test = analysistest.make(
     _proc_macro_does_not_leak_lib_deps_impl,
     attrs = {"mapped": attr.bool(mandatory = True)},
@@ -184,5 +211,6 @@ def proc_macro_does_not_leak_deps_test_suite(name):
             ":proc_macro_does_not_leak_deps_test",
             ":proc_macro_does_not_leak_lib_deps_test",
             ":proc_macro_alwayslink_runtime_test",
+            ":proc_macro_rpath_test",
         ],
     )
