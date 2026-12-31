@@ -32,8 +32,6 @@ load(
 UNSUPPORTED_FEATURES = [
     "module_maps",
     "use_header_modules",
-    "fdo_instrument",
-    "fdo_optimize",
     # This feature is unsupported by definition. The authors of C++ toolchain
     # configuration can place any linker flags that should not be applied when
     # linking Rust targets in a feature with this name.

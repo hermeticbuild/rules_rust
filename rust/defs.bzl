@@ -100,8 +100,13 @@ load(
     _rustc_output_diagnostics = "rustc_output_diagnostics",
 )
 
-def _rule_wrapper(rule):
+def _rule_wrapper(rule, macro_fn = None):
     def _wrapped(name, deps = [], proc_macro_deps = [], **kwargs):
+        if rule == _rust_library:
+            kwargs["source_normalizer"] = None if native.repo_name() else select({
+                Label("//rust/settings:normalize_sources_enabled"): Label("//util/source_normalizer"),
+                "//conditions:default": None,
+            })
         rule(
             name = name,
             deps = deps + proc_macro_deps,
@@ -110,18 +115,8 @@ def _rule_wrapper(rule):
             **kwargs
         )
 
-    return _wrapped
-
-def _symbolic_rule_wrapper(rule, macro_fn):
-    def _wrapped(name, visibility, deps, proc_macro_deps, **kwargs):
-        rule(
-            name = name,
-            visibility = visibility,
-            deps = deps + proc_macro_deps,
-            # TODO(zbarsky): This attribute would ideally be called `exec_configured_deps` or similar.
-            proc_macro_deps = deps + proc_macro_deps,
-            **kwargs
-        )
+    if not macro_fn:
+        return _wrapped
 
     return macro_fn(
         implementation = _wrapped,
@@ -129,10 +124,10 @@ def _symbolic_rule_wrapper(rule, macro_fn):
         attrs = {
             "deps": attr.label_list(default = []),
             "proc_macro_deps": attr.label_list(default = []),
-        },
+        } | ({"source_normalizer": None} if rule == _rust_library else {}),
     )
 
-rust_library = _symbolic_rule_wrapper(_rust_library, bazel_features.globals.macro) if bazel_features.globals.macro else _rule_wrapper(_rust_library)
+rust_library = _rule_wrapper(_rust_library, bazel_features.globals.macro)
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
 rust_static_library = _rule_wrapper(_rust_static_library)
@@ -147,13 +142,13 @@ rust_shared_library = _rule_wrapper(_rust_cdylib_library)
 rust_proc_macro = _rule_wrapper(_rust_proc_macro)
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
-rust_binary = _symbolic_rule_wrapper(_rust_binary, bazel_features.globals.macro) if bazel_features.globals.macro else _rule_wrapper(_rust_binary)
+rust_binary = _rule_wrapper(_rust_binary, bazel_features.globals.macro)
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
 rust_library_group = _rust_library_group
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
-rust_test = _symbolic_rule_wrapper(_rust_test, bazel_features.globals.macro) if bazel_features.globals.macro else _rule_wrapper(_rust_test)
+rust_test = _rule_wrapper(_rust_test, bazel_features.globals.macro)
 # See @rules_rust//rust/private:rust.bzl for a complete description.
 
 rust_test_suite = _rust_test_suite
