@@ -23,7 +23,7 @@ CrateInfo = provider(
             "when @rules_rust//rust/settings:collect_cfgs is set."
         ),
         "compile_data": "depset[File]: Compile data required by this crate.",
-        "compile_data_targets": "depset[Label]: Compile data targets required by this crate.",
+        "compile_data_targets": "depset[Target]: Compile data targets for location expansion. Legacy labels alone cannot supply files.",
         "data": "depset[File]: Runtime data associated with the target. Not passed to `Rustc` actions, except for `proc-macro` targets where `Rustc` is the runtime.",
         "deps": "depset[DepVariantInfo]: This crate's direct (rust or cc) dependencies' providers.",
         "edition": "str: The edition of this crate.",
