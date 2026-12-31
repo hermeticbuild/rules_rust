@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:defs.bzl", "rust_binary", "rust_library", "rust_shared_library", "rust_test")
 load("//test/unit:common.bzl", "assert_action_mnemonic")
@@ -69,6 +70,30 @@ def cdylib_bin_link_args_test_suite(name):
         tags = ["manual"],
     )
 
+    # A generated file keeps this script and its direct reader configured.
+    # Only the value, never the path, escapes the script.
+    write_file(
+        name = "private_input",
+        out = "answer.txt",
+        content = ["37"],
+    )
+
+    cargo_build_script(
+        name = "private_build_script",
+        srcs = ["private_build.rs"],
+        allow_transitive_path_mapping = True,
+        data = ["private_input"],
+        build_script_env = {"INPUT": "$(execpath :private_input)"},
+        tags = ["manual"],
+    )
+
+    rust_library(
+        name = "private_lib",
+        srcs = ["private_lib.rs"],
+        deps = ["private_build_script"],
+        tags = ["manual"],
+    )
+
     # The consumers' own (direct) build script.
     cargo_build_script(
         name = "direct_build_script",
@@ -79,7 +104,7 @@ def cdylib_bin_link_args_test_suite(name):
     rust_shared_library(
         name = "cdylib",
         srcs = ["lib.rs"],
-        deps = [":direct_build_script", ":dep_lib"],
+        deps = [":direct_build_script", ":dep_lib", "private_lib"],
         tags = ["manual"],
     )
 
@@ -119,7 +144,11 @@ def cdylib_bin_link_args_test_suite(name):
             "direct_build_script.cdyliblinkflags",
             "transitive_build_script.cdyliblinkflags",
         ],
-        unexpected_arg_files = ["direct_build_script.binlinkflags"],
+        unexpected_arg_files = [
+            "direct_build_script.binlinkflags",
+            "private_build_script.linksearchpaths",
+            "private_build_script.cdyliblinkflags",
+        ],
     )
 
     # A binary gets its own bin link args, but no cdylib link args (direct or

@@ -46,6 +46,7 @@ def cargo_build_script(
         link_deps = [],
         proc_macro_deps = [],
         allow_build_script_to_detect_nonhermetic_paths = False,
+        allow_transitive_path_mapping = False,
         build_script_env = {},
         build_script_env_files = [],
         emit_warnings = True,
@@ -138,6 +139,13 @@ def cargo_build_script(
             links attribute and therefore provide environment variables to this build script.
         proc_macro_deps (list of label, optional): List of rust_proc_macro targets used to build the script.
         allow_build_script_to_detect_nonhermetic_paths (bool, optional): Allow the build script to emit absolute host-system paths in rustc-link-search, rustc-env, or metadata directives.
+        allow_transitive_path_mapping (bool, optional): Allow downstream crates to use mapped
+            paths even when this script and its direct crate need configured paths. Defaults
+            to False. Enable only in configurations where downstream reads are safe in a
+            different layout. For example, an exported macro must not reopen a path saved
+            from this script's `OUT_DIR`. The runner cannot check such reads. It rejects
+            `rustc-link-search`, `rustc-link-arg-cdylib` and `rustc-cdylib-link-arg` when
+            enabled, even if path mapping is off.
         build_script_env (dict, optional): Environment variables for build scripts.
         build_script_env_files (list of label, optional): Files containing additional environment variables to set
             when running the build script. With path mapping, keep values portable across actions.
@@ -269,6 +277,7 @@ def cargo_build_script(
         crate_features = crate_features,
         version = version,
         allow_build_script_to_detect_nonhermetic_paths = allow_build_script_to_detect_nonhermetic_paths,
+        allow_transitive_path_mapping = allow_transitive_path_mapping,
         build_script_env = build_script_env,
         build_script_env_files = build_script_env_files,
         emit_warnings = emit_warnings,

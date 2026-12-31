@@ -31,6 +31,25 @@ def _transitive_out_dir_subst_test_impl(ctx):
 
 _transitive_out_dir_subst_test = analysistest.make(_transitive_out_dir_subst_test_impl)
 
+def _inherited_search_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    tut = analysistest.target_under_test(env)
+    actions = [a for a in tut.actions if a.mnemonic in ("Rustc", "RustcMetadata")]
+    asserts.true(env, "Rustc" in [a.mnemonic for a in actions])
+    expected = "bazel-out/cfg/bin/" + ctx.label.package + "/lib_build_script.linksearchpaths"
+    for action in actions:
+        # A crate with no script of its own can map its dependency's search file.
+        asserts.equals(env, expected, action.argv[action.argv.index("--arg-file") + 1], action.mnemonic)
+    return analysistest.end(env)
+
+_inherited_search_test = analysistest.make(
+    _inherited_search_test_impl,
+    config_settings = {
+        "//command_line_option:experimental_output_paths": "strip",
+        str(Label("//rust/settings:pipelined_compilation")): True,
+    },
+)
+
 def cross_crate_out_dir_files_test_suite(name):
     """Test suite for cross-crate build script output directory resolution.
 
@@ -48,6 +67,23 @@ def cross_crate_out_dir_files_test_suite(name):
         srcs = ["lib.rs"],
         deps = [":lib_build_script"],
         tags = ["manual"],
+    )
+
+    rust_library(
+        name = "inherited_search",
+        srcs = ["lib.rs"],
+        rustc_flags = ["-lstatic=cross_crate_lib"],
+        deps = [":lib"],
+    )
+
+    _inherited_search_test(
+        name = "inherited_search_test",
+        target_under_test = ":inherited_search",
+    )
+
+    build_test(
+        name = "inherited_archive_test",
+        targets = [":inherited_search"],
     )
 
     cargo_build_script(
@@ -135,6 +171,7 @@ def cross_crate_out_dir_files_test_suite(name):
         srcs = ["file_link_build.rs"],
         data = [":native_archive"],
         build_script_env = {"ARCHIVE": "$(execpath :native_archive)"},
+        links = "file",
     )
 
     rust_library(
@@ -150,9 +187,40 @@ def cross_crate_out_dir_files_test_suite(name):
         deps = [":file_link_dep"],
     )
 
+    # A relay can export the same directory through DEP_FILE_ARCHIVE
+    # without having the generated archive among its own inputs.
+    cargo_build_script(
+        name = "relay",
+        srcs = ["file_link_build.rs"],
+        link_deps = [":file_link_dep"],
+        links = "relay",
+    )
+
+    rust_library(
+        name = "relay_dep",
+        srcs = ["lib.rs"],
+        deps = [":relay"],
+    )
+
+    rust_library(
+        name = "relay_link",
+        srcs = ["file_link.rs"],
+        compile_data = [":native_archive"],
+        deps = [":relay_dep"],
+    )
+
+    # The relay never stages the archive. Its DEP_RELAY_ARCHIVE must
+    # still name the file as staged for the script that opens it.
+    cargo_build_script(
+        name = "read_relay",
+        srcs = ["read_relay.rs"],
+        data = [":native_archive"],
+        link_deps = [":relay_dep"],
+    )
+
     build_test(
         name = "file_link_test",
-        targets = [":file_link"],
+        targets = [":file_link", ":relay_link", ":read_relay"],
     )
 
     native.test_suite(
@@ -161,6 +229,8 @@ def cross_crate_out_dir_files_test_suite(name):
             ":data_flags_test",
             ":data_link_test",
             ":file_link_test",
+            ":inherited_archive_test",
+            ":inherited_search_test",
             ":transitive_link_test",
             ":transitive_out_dir_subst_test",
         ],
