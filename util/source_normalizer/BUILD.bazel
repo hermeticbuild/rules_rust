@@ -1,0 +1,20 @@
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@source_normalizer_deps//rust-source-normalize:data.bzl", "all_crate_deps")
+
+rust_binary(
+    name = "source_normalizer",
+    srcs = [
+        "main.rs",
+        "normalize.rs",
+    ],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "source_normalizer_test",
+    size = "small",
+    crate = ":source_normalizer",
+)
