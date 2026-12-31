@@ -47,8 +47,10 @@ def _create_proto_lang_toolchain(prost_toolchain):
         provided_proto_sources = depset(),
         proto_compiler = prost_toolchain.prost_process_wrapper[DefaultInfo].files_to_run,
         protoc_opts = prost_toolchain.protoc_opts,
-        progress_message = "Generating Prost Rust proto for %{label} (ProstGenProto)",
-        mnemonic = "ProstGenProto",
+        progress_message = "Generating Rust with Prost for %{label}",
+        # Protobuf enables path mapping for GenProto with non-legacy outputs.
+        mnemonic = "GenProto",
+        output_files = "multiple",
         **kwargs
     )
 
@@ -63,13 +65,7 @@ def _compile_proto(
         deps,
         prost_toolchain,
         rustfmt_toolchain = None):
-    deps_info_file = ctx.actions.declare_file(ctx.label.name + ".prost_deps_info")
     dep_package_infos = [dep[ProstProtoInfo].package_info for dep in deps]
-    ctx.actions.write(
-        output = deps_info_file,
-        content = "\n".join([file.path for file in dep_package_infos]),
-    )
-
     package_info_file = ctx.actions.declare_file(ctx.label.name + ".prost_package_info")
     lib_rs = ctx.actions.declare_file("{}.lib.rs".format(ctx.label.name))
 
@@ -92,8 +88,8 @@ def _compile_proto(
     additional_args.add(proto_compiler.executable, format = "--protoc=%s")
     additional_args.add(ctx.label, format = "--label=%s")
     additional_args.add(lib_rs, format = "--out_librs=%s")
-    additional_args.add("--package_info_output={}".format("{}={}".format(crate_name, package_info_file.path)))
-    additional_args.add(deps_info_file, format = "--deps_info=%s")
+    additional_args.add(package_info_file, format = "--package_info_output={}=%s".format(crate_name))
+    additional_args.add_all(dep_package_infos, format_each = "--dep_package_info=%s")
     additional_args.add_joined(direct_crate_names, join_with = ",", format_joined = "--direct_dep_crate_names=%s")
     if prost_toolchain.compile_well_known_types:
         additional_args.add("--compile_well_known_types")
@@ -115,7 +111,7 @@ def _compile_proto(
         tools = depset(tools, transitive = [rustfmt_toolchain.all_files]).to_list()
 
     additional_inputs = depset(
-        [deps_info_file, proto_info.direct_descriptor_set] + [dep[ProstProtoInfo].package_info for dep in deps],
+        [proto_info.direct_descriptor_set] + dep_package_infos,
         transitive = [all_additional_srcs],
     )
 
@@ -127,7 +123,6 @@ def _compile_proto(
         additional_args = additional_args,
         generated_files = [lib_rs, package_info_file],
         proto_lang_toolchain_info = _create_proto_lang_toolchain(prost_toolchain),
-        plugin_output = ctx.bin_dir.path,
     )
 
     return lib_rs, package_info_file

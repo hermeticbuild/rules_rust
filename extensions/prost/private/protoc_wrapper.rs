@@ -522,18 +522,12 @@ impl Args {
                     crate_name = Some(key);
                     package_info_file = Some(value);
                 }
-                ("--deps_info", value) => {
-                    for line in fs::read_to_string(value)
-                        .expect("Failed to read file")
+                ("--dep_package_info", value) => {
+                    for flag in fs::read_to_string(value)
+                        .expect("Failed to read dependency package info")
                         .lines()
                     {
-                        let path = PathBuf::from(line.trim());
-                        for flag in fs::read_to_string(path)
-                            .expect("Failed to read file")
-                            .lines()
-                        {
-                            tonic_or_prost_opts.push(format!("extern_path={}", flag.trim()));
-                        }
+                        tonic_or_prost_opts.push(format!("extern_path={}", flag.trim()));
                     }
                 }
                 ("--additional_srcs", value) => {
