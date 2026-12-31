@@ -11,7 +11,7 @@ echo 'PROST_PLUGIN_RLOCATIONPATH=$(PROST_PLUGIN_RLOCATIONPATH)' >> $@
 echo 'TONIC_PLUGIN=$(TONIC_PLUGIN)' >> $@
 echo 'TONIC_PLUGIN_RLOCATIONPATH=$(TONIC_PLUGIN_RLOCATIONPATH)' >> $@
 """,
-    toolchains = ["//:toolchain_type"],
+    toolchains = ["//extensions/prost:toolchain_type"],
 )
 
 build_test(

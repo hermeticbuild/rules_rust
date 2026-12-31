@@ -9,7 +9,7 @@ proto_library(
     srcs = [
         "b.proto",
     ],
-    strip_import_prefix = "/private/tests/transitive_dependencies",
+    strip_import_prefix = "/extensions/prost/private/tests/transitive_dependencies",
     deps = [
         "//extensions/prost/private/tests/transitive_dependencies/b/c:c_proto",
         "@com_google_protobuf//:empty_proto",
