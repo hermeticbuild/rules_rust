@@ -478,7 +478,7 @@ def _rust_toolchain_impl(ctx):
         linker_inputs = depset([
             cc_common.create_linker_input(
                 owner = ctx.label,
-                user_link_flags = depset(expanded_stdlib_linkflags),
+                user_link_flags = expanded_stdlib_linkflags,
             ),
         ]),
     )
@@ -609,6 +609,12 @@ def _rust_toolchain_impl(ctx):
     # values (e.g. unset, or channel labels like "nightly" without a version).
     version_semver = semver(ctx.attr.version) if _is_semver_string(ctx.attr.version) else None
 
+    profiler_builtins = [
+        file
+        for file in ctx.attr.rust_std[rust_common.stdlib_info].dot_a_files
+        if "profiler_builtins" in file.basename
+    ]
+
     toolchain = platform_common.ToolchainInfo(
         all_files = all_files,
         support_files = support_files,
@@ -684,6 +690,7 @@ def _rust_toolchain_impl(ctx):
         _third_party_dir = third_party_dir,
         _pipelined_compilation = pipelined_compilation,
         _link_std_dylib = _resolve_link_std_dylib(ctx),
+        _profiler_builtins = profiler_builtins[0] if profiler_builtins else None,
         _experimental_use_cc_common_link = _experimental_use_cc_common_link(ctx),
         _experimental_use_global_allocator = experimental_use_global_allocator,
         _skip_fission_for_rust = ctx.attr._skip_fission_for_rust[BuildSettingInfo].value,
