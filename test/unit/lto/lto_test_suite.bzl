@@ -147,7 +147,7 @@ def _distributed_thin_lto_library(ctx):
     target = analysistest.target_under_test(env)
     action = [action for action in target.actions if action.mnemonic == "Rustc"][0]
 
-    assert_argv_contains(env, action, "--emit=link")
+    assert_argv_contains_prefix(env, action, "--emit=link=")
     assert_argv_contains_prefix(env, action, "--emit=obj=")
     assert_argv_contains(env, action, "-Clinker-plugin-lto")
     assert_argv_contains_prefix_not(env, action, "-Clto")
