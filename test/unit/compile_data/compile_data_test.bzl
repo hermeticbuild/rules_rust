@@ -214,6 +214,7 @@ def _define_test_targets():
         srcs = ["compile_data_gen_srcs.rs", ":generated.rs"],
         compile_data = ["compile_data.txt"],
         edition = "2021",
+        rustc_env = {"COMPILE_DATA_PATH": "$(execpath compile_data.txt)"},
     )
 
     rust_test(
