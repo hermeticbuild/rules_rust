@@ -83,6 +83,7 @@ rust_library(
         name = name + "_toolchain_impl",
         explicit_sysroot = explicit_sysroot,
         extra_rustc_flags = flags,
+        pipelined_compilation = name == "pipelined_compilation",
         windows = False,
     )
     for name, explicit_sysroot, flags in [
@@ -106,6 +107,11 @@ rust_library(
                 "diagnostic-short",
             ],
         ),
+        (
+            "pipelined_compilation",
+            False,
+            ["-Zshare-generics=y"],
+        ),
     ]
 ]
 
@@ -121,6 +127,7 @@ rust_library(
         "allow_features",
         "json_diagnostics",
         "split_json_diagnostics",
+        "pipelined_compilation",
     ]
 ]
 
@@ -139,6 +146,7 @@ rust_library(
         "allow_features",
         "json_diagnostics",
         "split_json_diagnostics",
+        "pipelined_compilation",
     ]
     for kind in [
         "build_script",
@@ -159,5 +167,6 @@ rust_library(
         "allow_features",
         "json_diagnostics",
         "split_json_diagnostics",
+        "pipelined_compilation",
     ]
 ]
