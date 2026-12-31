@@ -77,9 +77,9 @@ environment must account for these values arriving in the file.
 Both library compilations keep their configured paths and original
 environment in the following cases.
 
-- A flag or environment location cannot be matched to a declared file,
-  or the library already consumes environment or flag files from the
-  user or a build script.
+- A flag or environment location cannot be matched to a declared file.
+- The compiler wrapper reads an environment or flag file without a
+  [path portability guarantee](docs/src/cargo.md#passing-paths-between-build-scripts).
 - With stamping enabled, a generated path shares a variable with a
   possible stable stamp such as `{BUILD_EMBED_LABEL}` or `{STABLE_VERSION}`.
   This applies even if the status key is absent. Use separate variables
