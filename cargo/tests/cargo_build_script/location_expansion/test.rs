@@ -16,26 +16,8 @@ pub fn test_tool_rootpath() {
 
 #[test]
 pub fn test_execpath() {
-    let data_execpath = env!("DATA_EXECPATH");
-    let tool_execpath = env!("TOOL_EXECPATH");
-    let (data_cfg, data_short_path) = data_execpath
-        .split_once("/bin/")
-        .unwrap_or_else(|| panic!("Failed to find bin in {}", data_execpath));
-    let (tool_cfg, tool_short_path) = tool_execpath
-        .split_once("/bin/")
-        .unwrap_or_else(|| panic!("Failed to find bin in {}", tool_execpath));
-
-    assert_ne!(
-        data_cfg, tool_cfg,
-        "Data and tools should not be from the same configuration."
-    );
-
-    assert_eq!(
-        data_short_path,
-        "cargo/tests/cargo_build_script/location_expansion/target_data.txt"
-    );
-    assert_eq!(
-        tool_short_path,
-        "cargo/tests/cargo_build_script/location_expansion/exec_data.txt"
-    );
+    // This is a standalone generated file. Rustc must still be able to open it.
+    assert_eq!(include_str!(env!("DATA_FILE")), "target");
+    assert_eq!(env!("DATA_CONFIG"), "target");
+    assert_eq!(env!("TOOL_CONFIG"), "exec");
 }

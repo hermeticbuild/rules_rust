@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 exports_files(
@@ -7,10 +8,23 @@ exports_files(
     visibility = ["//test/integration:__pkg__"],
 )
 
+write_file(
+    name = "value_header",
+    out = "value.h",
+    content = ["static const int64_t SIMPLE_VALUE = 42;"],
+)
+
+cc_library(
+    name = "value",
+    hdrs = ["value.h"],
+    include_prefix = "simple",
+)
+
 cc_library(
     name = "simple",
     srcs = ["simple.cc"],
     hdrs = ["simple.h"],
     defines = ["SIMPLE_DEFINE=1"],
     visibility = ["//test/integration:__pkg__"],
+    deps = ["value"],
 )

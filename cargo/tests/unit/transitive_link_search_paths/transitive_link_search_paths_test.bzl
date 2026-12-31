@@ -23,6 +23,9 @@ def _transitive_link_search_paths_test_impl(ctx):
 
     action = tut.actions[0]
     assert_action_mnemonic(env, action, "Rustc")
+
+    # The wrapper checks the output in rustc's potentially mapped directory.
+    out_dir = [arg.removeprefix("--out-dir=") for arg in action.argv if arg.startswith("--out-dir=")][0]
     archive = tut[DefaultInfo].files.to_list()[0]
     checked_output = archive
     if any([arg.endswith("-windows-msvc") for arg in action.argv]):
@@ -35,12 +38,12 @@ def _transitive_link_search_paths_test_impl(ctx):
         checked_output = object_files[0]
         assert_list_contains_adjacent_elements_not(env, action.argv, [
             "--check-output-for-working-dir",
-            archive.path,
+            out_dir + "/" + archive.basename,
         ])
 
     assert_list_contains_adjacent_elements(env, action.argv, [
         "--check-output-for-working-dir",
-        checked_output.path,
+        out_dir + "/" + checked_output.basename,
     ])
 
     return analysistest.end(env)
@@ -55,10 +58,16 @@ def _transitive_out_dir_test_impl(ctx):
     inputs = action.inputs.to_list()
     input_basenames = [f.basename for f in inputs]
     assert_list_contains(env, input_basenames, "dep_build_script.out_dir")
+    for suffix in [".out_dir", ".crf"]:
+        assert_list_contains(env, input_basenames, "proc_macro_build_script" + suffix)
+        assert_list_contains(env, input_basenames, "proc_macro_build_script.exec" + suffix)
 
     return analysistest.end(env)
 
-transitive_out_dir_test = analysistest.make(_transitive_out_dir_test_impl)
+transitive_out_dir_test = analysistest.make(
+    _transitive_out_dir_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 
 def _transitive_link_search_paths_test():
     cargo_build_script(
@@ -92,7 +101,8 @@ def _transitive_link_search_paths_test():
         name = "bin",
         srcs = ["bin.rs"],
         edition = "2018",
-        deps = [":dep"],
+        # The same script's directories reach rustc directly and via the proc macro.
+        deps = [":dep", ":proc_macro_build_script"],
     )
 
     transitive_link_search_paths_test(

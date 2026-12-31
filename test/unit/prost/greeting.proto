@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package greeting;
+
+import "test/unit/prost/person.proto";
+
+message Greeting {
+  person.Person recipient = 1;
+}

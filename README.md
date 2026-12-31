@@ -10,6 +10,18 @@ This repository provides rules for building [Rust](https://www.rust-lang.org/) p
 
 The fastest way to try this in an empty project is to click the green "Use this template" button on https://github.com/bazel-starters/rust.
 
+### Path mapping
+
+With `--experimental_output_paths=strip`, Bazel can reuse Rust compilations,
+Cargo build scripts and generated code across configurations that differ
+only in output paths. If your project already uses this flag, the change
+applies to eligible Rust actions on upgrade.
+
+See the [path mapping guide](docs/src/path_mapping.md) for Bazel 9
+prerequisites, a first build and cases where stripping can select the
+wrong file. Check the [migration checklist](COMPATIBILITY.md#upgrading-rust-rules-with-path-mapping)
+if you provide custom tools or rules, even with stripping off.
+
 ### LLVM profile-guided optimization
 
 On Bazel 9, Rust binaries and their `rlib` dependencies can participate in
@@ -40,6 +52,6 @@ additional places where community members gather to discuss `rules_rust`.
 
 ## Documentation
 
-<!-- TODO: Render generated docs on the github pages site again, https://bazelbuild.github.io/rules_rust/ -->
-
-Please refer to [the full documentation](https://bazelbuild.github.io/rules_rust).
+Use the [documentation in this checkout](docs/README.md) for changes specific
+to this revision. The [upstream book](https://bazelbuild.github.io/rules_rust)
+may describe a different release.

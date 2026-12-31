@@ -10,6 +10,9 @@ def _link_deps_test_impl(env, target):
 
     dep_info = target[rust_common.dep_info]
 
+    # Native symbols can still run inside a procedural macro.
+    env.expect.that_bool(dep_info.requires_configured_runtime).equals(True)
+
     # Verify that leaf_lib is NOT in direct_crates
     direct_crate_names = [
         direct_crate.name

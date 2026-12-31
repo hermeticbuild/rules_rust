@@ -11,4 +11,7 @@ fn main() {
     fs::create_dir_all(&include_dir).expect("Failed to create include dir");
     fs::write(include_dir.join("header.h"), "// generated\n").expect("Failed to write header");
     println!("cargo:include={}", include_dir.display());
+
+    // Like openssl-sys, also advertise headers generated outside OUT_DIR.
+    println!("cargo:headers={}", var("HEADERS").unwrap());
 }

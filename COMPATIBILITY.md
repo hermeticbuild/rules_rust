@@ -40,6 +40,12 @@ time for migration is reduced to 2 weeks.
 `rules_rust` support the current Bazel LTS at the time of a `rules_rust`
 release.
 
+[Path mapping](docs/src/path_mapping.md#requirements) has additional
+requirements on Bazel 9. Stamping needs the workspace status fix included
+in 9.4.0. Generated native toolchain paths can still require a patched
+Bazel on 9.4.0. See the [migration checklist](#upgrading-rust-rules-with-path-mapping)
+even if you leave mapping off.
+
 Support for the current Bazel rolling release is on the best effort basis. If
 the CI build of `rules_rust` against the current Bazel rolling release is green,
 it has to stay green. If the build is already red (because the new Bazel rolling
@@ -63,6 +69,59 @@ support for the older LTS version for at least 3 months unless Bazel doesn't all
 Platforms subject to backwards compatibility policy are
 `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin` (platforms supported by `rules_rust`).
 Process for moving a best effort platform to a supported platform is consensus-based.
+
+## Upgrading Rust rules with path mapping
+
+Projects using the supplied tools and ordinary Rust targets can keep
+their BUILD files. If you already set `--experimental_output_paths=strip`
+for another language, read both lists before upgrading.
+
+### Even with mapping off
+
+- **Custom toolchains and launchers.** The `rust_toolchain` attribute
+  `process_wrapper` still takes a label. Its resolved value is now
+  `DefaultInfo.files_to_run`. Use `.executable` where you need a `File`.
+  Forward the arguments to the matching tools. A generated `rustc_env`
+  location can arrive via `--env-file` instead of the launcher's own
+  environment. See the [wrapper and runner interfaces](docs/src/rust_toolchains.md#replacement-wrappers-and-runners).
+- **Custom Cargo producers and readers.** Keep each generated file with
+  its owner. Replace the old `${bazel-out/…}` flag substitution with
+  `${out_dir}` and supply `BuildInfo.out_dir`. A leading
+  `${pwd}/${out_dir}` in owned dependency metadata refers to the producer.
+  [Forwarding the original provider](docs/src/cargo.md#custom-buildinfo-producers)
+  avoids reconstructing these associations.
+- **Prost.** Match the aspect and wrapper. Older wrappers cannot read
+  `--dep_package_info`. See the [repository override](docs/src/path_mapping.md#using-both-rulesets)
+  if you pin `rules_rust` separately from `rules_rs`. Update strategies,
+  execution modifiers and dashboards matching `ProstGenProto`. Protobuf's
+  `GenProto` also covers other languages. To isolate Prost, use
+  `bazel aquery 'outputs(".*[.]prost_package_info$", deps(//pkg:my_rust_proto))'`.
+
+### When enabling or already using stripping
+
+- Check [Bazel and module requirements](docs/src/path_mapping.md#requirements).
+  Review [native archive searches](docs/src/rust.md#native-library-searches-with-path-mapping)
+  and [generated source](docs/src/path_mapping.md#generated-source).
+  Both can select a different file without a build error.
+- Move configured filenames out of env files and opaque flags. Pass
+  [declared inputs by label](docs/src/path_mapping.md#pass-files-by-label).
+  Keep [Cargo output files](docs/src/cargo.md#custom-buildinfo-producers)
+  with their ordered directory tables. Use the supplied files instead of
+  inferring sibling paths.
+- Forward the [procedural macro requirements](docs/src/rust.md#procedural-macros-that-embed-generated-paths)
+  in custom `DepInfo` producers. Check [where to opt out](docs/src/path_mapping.md#when-to-opt-out)
+  when a file must keep its configured path.
+
+### Optional settings
+
+Neither setting below is needed to enable mapping. Both have consequences
+even with stripping off.
+
+- A positive [`generated_crate_variant`](docs/src/path_mapping.md#generated-crate-identity)
+  changes generated crate identity. Rebuild consumers together with producers.
+- [`allow_transitive_path_mapping`](docs/src/cargo.md#downstream-crates)
+  on a build script rejects exported library searches and cdylib arguments.
+  Audit the script in every configuration in which the attribute is true.
 
 ## What are the stable APIs of `rules_rust`?
 

@@ -61,6 +61,8 @@ DepInfo = provider(
         "dep_env": "File: File with environment variables direct dependencies build scripts rely upon.",
         "direct_crates": "depset[AliasableDepInfo]",
         "link_search_path_files": "depset[File]: All transitive files containing search paths to pass to the linker",
+        "proc_macros_require_configured_paths": "Optional bool. A reachable procedural macro needs configured paths during expansion.",
+        "requires_configured_runtime": "Optional bool. Code in this crate or its linked libraries needs configured paths when loaded as a procedural macro.",
         "transitive_build_infos": "depset[BuildInfo]",
         "transitive_crate_outputs": "depset[File]: All transitive crate outputs.",
         "transitive_crates": "depset[CrateInfo]",
@@ -79,13 +81,31 @@ CrateGroupInfo = provider(
 )
 
 BuildInfo = provider(
-    doc = "A provider containing `rustc` build settings for a given Crate.",
+    doc = """Build settings for a Rust crate.
+
+In flag files and `dep_env`, write paths under the producing script's output directory as
+`${pwd}/${out_dir}/relative/path` and supply the directory as `out_dir`. A file
+using this token must have one owner. Bazel can map the directory for the
+reader but cannot rewrite a configured path embedded in the file. In `dep_env`,
+only values starting with this directory token are expanded. The same file
+must be supplied as `DepInfo.dep_env` and `BuildInfo.dep_env`.
+
+With path mapping, a script can reference generated directories from data
+or incoming dependency metadata by index. Use this at the start of a
+`rustc_env` or `dep_env` value (e.g. `DEP_Z_INCLUDE=${pwd}/${cargo_data:0}/include`)
+or in `link_search_paths` (e.g. `-Lnative=${pwd}/${cargo_data:0}/lib`).
+The index is local to this BuildInfo. Preserve `directive_path_roots` in order
+when forwarding those files. Listing a directory here does not add it to the
+reader's inputs.
+""",
     fields = {
         "bin_link_flags": "Optional[File]: file of binary-scoped `BIN=-Clink-arg=FLAG` records in emission order. Empty BIN applies to all binaries; otherwise matched exactly against `cargo_bin_name`.",
         "build_script_data": "Depset[File]: Data inputs used by the build script that may also be referenced by its direct dependent.",
         "cdylib_link_flags": "Optional[File]: file of `-Clink-arg`s to pass to rustc only when the crate is built as a cdylib (`cargo::rustc-cdylib-link-arg`); propagated transitively to cdylibs.",
         "compile_data": "Depset[File]: Compile data that should remain available to transitive dependents.",
         "dep_env": "Optional[File]: extra build script environment variables to be set to direct dependencies.",
+        "directive_path_roots": "Optional tuple of generated directory Files referenced by index in `rustc_env`, `dep_env` and `link_search_paths`. Omit or use an empty tuple for files without indexed paths.",
+        "directive_paths_are_portable": "Optional bool. Set to True if all emitted environment and flag files work in either path layout, including paths forwarded from dependencies. Omit to keep consumers of these records configured.",
         "flags": "Optional[File]: file containing additional flags to pass to rustc",
         "link_search_paths": "Optional[File]: file containing search paths to pass to rustc and linker",
         "linker_flags": "Optional[File]: file containing flags to pass to the linker invoked by rustc or cc_common.link",

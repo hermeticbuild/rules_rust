@@ -88,7 +88,9 @@ def _use_cc_common_link_test(ctx):
     ]
     asserts.true(env, len(object_files) > 0, "Rustc action did not output an object file")
     object_file = object_files[0]
-    expected_working_dir_check_arguments = ["--check-output-for-working-dir", object_file.path]
+    object_path = "bazel-out/cfg/bin/" + object_file.short_path if ctx.attr.expect_mapped else object_file.path
+    asserts.true(env, "--emit=obj=" + object_path in rustc_action.argv)
+    expected_working_dir_check_arguments = ["--check-output-for-working-dir", object_path]
     asserts.true(
         env,
         any([
@@ -115,7 +117,14 @@ def _use_cc_common_link_test(ctx):
 
     return analysistest.end(env)
 
-use_cc_common_link_test = analysistest.make(_use_cc_common_link_test, attrs = {"expect_pdb": attr.bool()})
+use_cc_common_link_test = analysistest.make(
+    _use_cc_common_link_test,
+    attrs = {
+        "expect_mapped": attr.bool(),
+        "expect_pdb": attr.bool(),
+    },
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 
 def _cc_common_link_attribute_test(ctx):
     env = analysistest.begin(ctx)
@@ -296,11 +305,13 @@ def _cc_common_link_test_targets():
 
     use_cc_common_link_test(
         name = "use_cc_common_link_on_binary",
+        expect_mapped = True,
         target_under_test = ":bin_with_cc_common_link",
     )
 
     use_cc_common_link_test(
         name = "use_cc_common_link_on_binary_with_pdb",
+        expect_mapped = True,
         target_under_test = ":bin_with_cc_common_link_with_pdb",
         expect_pdb = select({
             "@platforms//os:windows": True,
@@ -320,6 +331,7 @@ def _cc_common_link_test_targets():
 
     use_cc_common_link_test(
         name = "use_cc_common_link_on_cdylib",
+        expect_mapped = True,
         target_under_test = ":cdylib_with_cc_common_link",
     )
 

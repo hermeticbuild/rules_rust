@@ -1,5 +1,19 @@
 """Tests for passing configuration to cargo_dep_env rules"""
 
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("//rust:rust_common.bzl", "BuildInfo")
+
+def _configured_metadata_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    script = analysistest.target_under_test(env)
+    asserts.false(env, script[BuildInfo].directive_paths_are_portable)
+    return analysistest.end(env)
+
+configured_metadata_test = analysistest.make(
+    _configured_metadata_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
+
 _SH_WRITER = """\
 #!/usr/bin/env bash
 set -euo pipefail

@@ -3,4 +3,6 @@
 //! test fails to build.
 
 #[test]
-fn build_script_ran() {}
+fn build_script_ran() {
+    assert_eq!(include_str!(env!("RETAINED")).trim(), "retained");
+}

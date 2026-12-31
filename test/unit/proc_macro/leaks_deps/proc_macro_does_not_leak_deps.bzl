@@ -1,7 +1,7 @@
 """Unittest to verify proc-macro targets"""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
-load("//rust:defs.bzl", "rust_library", "rust_proc_macro", "rust_test")
+load("//rust:defs.bzl", "rust_common", "rust_library", "rust_proc_macro", "rust_test")
 
 def _get_toolchain(ctx):
     return ctx.attr._toolchain[platform_common.ToolchainInfo]
@@ -84,50 +84,86 @@ proc_macro_does_not_leak_deps_test = analysistest.make(_proc_macro_does_not_leak
 # Tests that a lib_a -> proc_macro -> lib_b does not propagate lib_b to the inputs of lib_a
 def _proc_macro_does_not_leak_lib_deps_impl(ctx):
     env = analysistest.begin(ctx)
-    actions = analysistest.target_under_test(env).actions
+    target = analysistest.target_under_test(env)
     rustc_actions = []
-    for action in actions:
+    for action in target.actions:
         if action.mnemonic == "Rustc" or action.mnemonic == "RustcMetadata":
             rustc_actions.append(action)
 
     # We should have a RustcMetadata and a Rustc action.
     asserts.true(env, len(rustc_actions) == 2, "expected 2 actions, got %d" % len(rustc_actions))
 
+    # A macro linked by full path may need the configured name of libmacro.so.
+    out_dir = "bazel-out/cfg/bin/" + ctx.label.package if ctx.attr.mapped else target[rust_common.crate_info].output.dirname
     for rustc_action in rustc_actions:
         # lib :a has a dependency on :my_macro via a rust_proc_macro target.
         # lib :b (which is a dependency of :my_macro) should not appear in the inputs of :a
-        b_inputs = [i for i in rustc_action.inputs.to_list() if "libb" in i.path]
+        inputs = rustc_action.inputs.to_list()
+        b_inputs = [i for i in inputs if "libb" in i.path]
         b_args = [arg for arg in rustc_action.argv if "libb" in arg]
 
         asserts.equals(env, 0, len(b_inputs))
         asserts.equals(env, 0, len(b_args))
 
+        # rustc loads the macro and its shared library, but does not link against it.
+        names = [f.basename for f in inputs]
+        asserts.true(env, "libmacro.so" in names, rustc_action.mnemonic + " needs the macro's shared library")
+        asserts.false(env, "libmacro_interface.so" in names)
+        asserts.false(env, "-ldylib=macro_interface" in rustc_action.argv)
+
+        asserts.true(env, "--out-dir=" + out_dir in rustc_action.argv, rustc_action.mnemonic + " expected " + out_dir)
+
     return analysistest.end(env)
 
-def _proc_macro_does_not_leak_lib_deps_test():
+def _proc_macro_rpath_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    action = [a for a in target.actions if a.mnemonic == "Rustc"][0]
+    [linker_input] = target[rust_common.dep_info].transitive_noncrates.to_list()
+    [lib] = linker_input.libraries
+
+    # The linker reads the interface, but the loader must search the runtime directory.
+    asserts.true(env, lib.interface_library in action.inputs.to_list())
+    asserts.true(env, "--out-dir=bazel-out/cfg/bin/" + ctx.label.package in action.argv)
+    runtime_dir = lib.dynamic_library.short_path.rpartition("/")[0]
+    asserts.true(env, any([runtime_dir in arg for arg in action.argv]), "Missing runtime search path for " + runtime_dir)
+    return analysistest.end(env)
+
+proc_macro_rpath_test = analysistest.make(
+    _proc_macro_rpath_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
+
+def _macro_with_shared_library(suffix):
     rust_library(
-        name = "b",
+        name = "b" + suffix,
         srcs = ["leaks_deps/lib/b.rs"],
+        crate_name = "b",
         edition = "2018",
+        deps = select({
+            "@platforms//os:windows": [],
+            "//conditions:default": ["//test/unit/proc_macro/leaks_deps/native:shared" + suffix],
+        }),
     )
 
     rust_proc_macro(
-        name = "my_macro",
+        name = "my_macro" + suffix,
         srcs = ["leaks_deps/lib/my_macro.rs"],
+        crate_name = "my_macro",
         edition = "2018",
-        deps = [
-            ":b",
-        ],
+        deps = [":b" + suffix],
     )
 
     rust_library(
-        name = "a",
+        name = "a" + suffix,
         srcs = ["leaks_deps/lib/a.rs"],
         edition = "2018",
-        proc_macro_deps = [
-            ":my_macro",
-        ],
+        proc_macro_deps = [":my_macro" + suffix],
     )
+
+def _proc_macro_does_not_leak_lib_deps_test():
+    _macro_with_shared_library("")
+    _macro_with_shared_library("_alwayslink")
 
     NOT_WINDOWS = select({
         "@platforms//os:linux": [],
@@ -137,13 +173,29 @@ def _proc_macro_does_not_leak_lib_deps_test():
 
     proc_macro_does_not_leak_lib_deps_test(
         name = "proc_macro_does_not_leak_lib_deps_test",
+        mapped = True,
         target_under_test = ":a",
+        target_compatible_with = NOT_WINDOWS,
+    )
+
+    proc_macro_does_not_leak_lib_deps_test(
+        name = "proc_macro_alwayslink_runtime_test",
+        mapped = False,
+        target_under_test = ":a_alwayslink",
+        target_compatible_with = NOT_WINDOWS,
+    )
+
+    proc_macro_rpath_test(
+        name = "proc_macro_rpath_test",
+        target_under_test = ":my_macro",
         target_compatible_with = NOT_WINDOWS,
     )
 
 proc_macro_does_not_leak_lib_deps_test = analysistest.make(
     _proc_macro_does_not_leak_lib_deps_impl,
+    attrs = {"mapped": attr.bool(mandatory = True)},
     config_settings = {
+        "//command_line_option:experimental_output_paths": "strip",
         str(Label("//rust/settings:pipelined_compilation")): True,
     },
 )
@@ -162,5 +214,7 @@ def proc_macro_does_not_leak_deps_test_suite(name):
         tests = [
             ":proc_macro_does_not_leak_deps_test",
             ":proc_macro_does_not_leak_lib_deps_test",
+            ":proc_macro_alwayslink_runtime_test",
+            ":proc_macro_rpath_test",
         ],
     )

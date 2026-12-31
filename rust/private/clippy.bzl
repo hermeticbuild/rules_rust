@@ -34,6 +34,7 @@ load(
 )
 load(
     "//rust/private:rustc.bzl",
+    "bind_cargo_paths",
     "collect_deps",
     "collect_inputs",
     "construct_arguments",
@@ -222,11 +223,12 @@ def rust_clippy_action(
         dep_info = dep_info,
         linkstamp_outs = linkstamp_outs,
         ambiguous_libs = ambiguous_libs,
-        output_hash = determine_output_hash(crate_info.root, ctx.label),
+        output_hash = determine_output_hash(crate_info.root, ctx.label, ctx.rule.attr),
         rust_flags = [],
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
+        build_info = build_info,
         emit = ["metadata"],
         skip_expanding_rustc_env = True,
         use_json_output = bool(clippy_diagnostics_file),
@@ -276,18 +278,20 @@ def rust_clippy_action(
         fail("The clippy config file must be named one of: {}".format(valid_config_file_names))
     env["CLIPPY_CONF_DIR"] = "${{pwd}}/{}".format(config.dirname)
     compile_inputs = depset([config], transitive = [compile_inputs])
+    if clippy_diagnostics_file:
+        outputs.append(clippy_diagnostics_file)
+    bind_cargo_paths(args, compile_inputs, outputs, [rust_toolchain.process_wrapper.executable, clippy_toolchain.clippy_driver])
 
     ctx.actions.run(
         executable = rust_toolchain.process_wrapper,
         inputs = compile_inputs,
-        outputs = outputs + [x for x in [clippy_diagnostics_file] if x],
+        outputs = outputs,
         env = env,
         tools = [clippy_toolchain.clippy_driver],
         arguments = args.all,
         mnemonic = "Clippy",
         progress_message = "Running Clippy on %{label}",
         toolchain = "@rules_rust//rust:toolchain_type",
-        # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
     )
 
 def _clippy_aspect_impl(target, ctx):

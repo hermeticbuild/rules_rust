@@ -6,6 +6,9 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::exit;
 
+use crate::cargo_roots::{
+    self, file_bindings, reference, search_path, Bindings, FileRoots, RootKind,
+};
 use crate::flags::{FlagParseError, Flags, ParseOutcome};
 use crate::rustc;
 use crate::util::*;
@@ -68,6 +71,9 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut out_dir_raw = None;
     let mut prepend_path_raw = None;
     let mut arg_file_raw = None;
+    let mut arg_file_out_dir_raw = None;
+    let mut cargo_file_roots = None;
+    let mut cargo_roots = None;
     let mut bin_arg_file_raw = None;
     let mut cargo_bin_name = None;
     let mut check_output_for_working_dir_raw = None;
@@ -112,6 +118,21 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         "--arg-file",
         "File(s) containing command line arguments to pass to the child process.",
         &mut arg_file_raw,
+    );
+    flags.define_repeated_flag(
+        "--arg-file-out-dir",
+        "FILE DIR: resolve a transitive argument file against its build script's OUT_DIR.",
+        &mut arg_file_out_dir_raw,
+    );
+    flags.define_repeated_flag(
+        "--cargo-file-roots",
+        "FILE IDS: ordered directory IDs used by this Cargo environment or search file.",
+        &mut cargo_file_roots,
+    );
+    flags.define_repeated_flag(
+        "--cargo-root",
+        "KIND:ID:PATH: a Cargo directory input or fallback for this compiler action.",
+        &mut cargo_roots,
     );
     flags.define_repeated_flag(
         "--bin-arg-file",
@@ -249,11 +270,22 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     }
     let volatile_stamp_mappings =
         volatile_status_file_raw.map_or_else(Vec::new, |s| read_stamp_status_to_array(s).unwrap());
-    let mut environment_file_block = env_from_files(env_file_raw.unwrap_or_default())?;
-    if let Some(path) = resolved_env_file_raw {
-        environment_file_block
-            .extend(crate::stamp_env::read_environment(&path).map_err(OptionError::Generic)?);
-    }
+    let files = cargo_file_roots.unwrap_or_default();
+    let roots = cargo_roots.unwrap_or_default();
+    let file_roots = cargo_roots::file_roots(&files).map_err(OptionError::Generic)?;
+    let bindings = cargo_roots::bindings(&roots).map_err(OptionError::Generic)?;
+    let stamped = resolved_env_file_raw
+        .as_deref()
+        .map(crate::stamp_env::read_environment)
+        .transpose()
+        .map_err(OptionError::Generic)?
+        .unwrap_or_default();
+    let mut environment_file_block = env_from_files(
+        env_file_raw.unwrap_or_default(),
+        stamped,
+        &file_roots,
+        &bindings,
+    )?;
     if let Some(out_dir) = out_dir_raw.as_deref() {
         // `OUT_DIR` is materialized here (rather than in the action's `env`
         // dict on the rules_rust side) so that the value can flow through
@@ -270,7 +302,13 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         // handle the working-directory prefix.
         environment_file_block.insert("OUT_DIR".to_owned(), format!("${{pwd}}/{out_dir}"));
     }
-    let mut file_arguments = args_from_file(arg_file_raw.unwrap_or_default())?;
+    let mut file_arguments = args_from_file(
+        arg_file_raw.unwrap_or_default(),
+        &arg_file_out_dir_raw.unwrap_or_default(),
+        &file_roots,
+        &bindings,
+        None,
+    )?;
     if let Some(paths) = bin_arg_file_raw {
         let name = cargo_bin_name
             .as_deref()
@@ -280,7 +318,13 @@ pub(crate) fn options() -> Result<Options, OptionError> {
                     "--bin-arg-file requires a nonempty --cargo-bin-name".to_owned(),
                 )
             })?;
-        file_arguments.extend(select_binary_args(args_from_file(paths)?, name)?);
+        file_arguments.extend(args_from_file(
+            paths,
+            &[],
+            &file_roots,
+            &bindings,
+            Some(name),
+        )?);
     }
     // Process --copy-output
     let copy_output = copy_output_raw
@@ -390,16 +434,78 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     })
 }
 
-fn args_from_file(paths: Vec<String>) -> Result<Vec<String>, OptionError> {
+// A search with no matching input can be skipped. An explicit linker
+// operand is required and must never silently disappear.
+fn resolve_cargo_arg(
+    file: &str,
+    arg: String,
+    ids: Option<&[usize]>,
+    inputs: &Bindings<'_>,
+) -> Result<Option<String>, OptionError> {
+    let link_arg = arg.strip_prefix("-Clink-arg=");
+    let (prefix, path) = if let Some(value) = link_arg {
+        cargo_roots::link_arg_path(value)
+    } else if let Some(search) = search_path(&arg) {
+        search
+    } else {
+        return Ok(Some(arg));
+    };
+    let Some((id, suffix)) = reference(file, path, ids).map_err(OptionError::Generic)? else {
+        return Ok(Some(arg));
+    };
+    // Only environment values can use an absent directory's fallback path.
+    Ok(match inputs.get(&id) {
+        Some((RootKind::Input, path)) => Some(format!("{prefix}${{pwd}}/{path}{suffix}")),
+        _ if link_arg.is_some() => {
+            return Err(OptionError::Generic(format!(
+                "missing Cargo directory {id} for linker argument {arg} in {file}"
+            )));
+        }
+        _ => None,
+    })
+}
+
+fn args_from_file(
+    paths: Vec<String>,
+    bindings: &[String],
+    file_roots: &FileRoots<'_>,
+    inputs: &Bindings<'_>,
+    bin_name: Option<&str>,
+) -> Result<Vec<String>, OptionError> {
+    let file_dirs = file_bindings(bindings, "--arg-file-out-dir requires FILE DIR", Ok)
+        .map_err(OptionError::Generic)?;
+
     let mut args = vec![];
     for path in paths.iter() {
-        let mut lines = read_file_to_array(path).map_err(|err| {
+        let lines = read_file_to_array(path).map_err(|err| {
             OptionError::Generic(format!(
                 "{} while processing args from file paths: {:?}",
                 err, paths
             ))
         })?;
-        args.append(&mut lines);
+        let owner = file_dirs.get(path.as_str());
+        let roots = file_roots.get(path.as_str());
+        let lines = match bin_name {
+            Some(name) => select_binary_args(lines, name)?,
+            None => lines,
+        };
+        for mut line in lines {
+            if let Some(ids) = roots {
+                let Some(resolved) = resolve_cargo_arg(path, line, ids.as_deref(), inputs)? else {
+                    continue;
+                };
+                line = resolved;
+            }
+            if let Some(owner) = owner {
+                if line.contains("${out_dir}") {
+                    let dir = owner.ok_or_else(|| {
+                        OptionError::Generic(format!("ambiguous OUT_DIR for {path}"))
+                    })?;
+                    line = line.replace("${out_dir}", dir);
+                }
+            }
+            args.push(line);
+        }
     }
     Ok(args)
 }
@@ -419,16 +525,36 @@ fn select_binary_args(records: Vec<String>, name: &str) -> Result<Vec<String>, O
     Ok(args)
 }
 
-pub(crate) fn env_from_files(paths: Vec<String>) -> Result<HashMap<String, String>, OptionError> {
+pub(crate) fn env_from_files(
+    paths: Vec<String>,
+    stamped: HashMap<String, String>,
+    file_roots: &FileRoots<'_>,
+    roots: &Bindings<'_>,
+) -> Result<HashMap<String, String>, OptionError> {
     let mut env_vars = HashMap::new();
-    for path in paths.into_iter() {
-        let lines = read_file_to_array(&path).map_err(OptionError::Generic)?;
+    let mut owners = HashMap::new();
+    for path in &paths {
+        let ids = file_roots.get(path.as_str());
+        let lines = read_file_to_array(path).map_err(OptionError::Generic)?;
         for line in lines.into_iter() {
             let (k, v) = line
                 .split_once('=')
                 .ok_or_else(|| OptionError::Generic("environment file invalid".to_owned()))?;
+            if let Some(ids) = ids {
+                owners.insert(k.to_owned(), (path, ids));
+            } else {
+                owners.remove(k);
+            }
             env_vars.insert(k.to_owned(), v.to_owned());
         }
+    }
+    // A stable stamp can change a suffix inside a Cargo path. Apply it
+    // before rebinding, keeping the winning file's identity for each key.
+    env_vars.extend(stamped);
+    for (key, (path, ids)) in owners {
+        let value = env_vars.get_mut(&key).unwrap();
+        cargo_roots::resolve_env(path, value, ids.as_deref(), roots)
+            .map_err(OptionError::Generic)?;
     }
     Ok(env_vars)
 }
@@ -583,6 +709,117 @@ fn prepend_path(dir: &Path, existing: Option<&str>) -> Result<String, OptionErro
 mod test {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn cargo_searches_use_file_local_positions_and_skip_absent_inputs() {
+        let tmp = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
+        let first = tmp.join("first.linksearchpaths").display().to_string();
+        let second = tmp.join("second.linksearchpaths").display().to_string();
+        std::fs::write(
+            &first,
+            "-Lnative=${pwd}/${cargo_data:0}/lib\n-L${pwd}/${cargo_data:1}/lib/../lib=a\n-Lmanual",
+        )
+        .unwrap();
+        std::fs::write(&second, "-Lframework=${pwd}/${cargo_data:0}").unwrap();
+        let files = vec![first.clone(), second.clone()];
+        let bindings = [first, "0,1".into(), second, "2,1".into()];
+        let inputs = [
+            "input:2:second".into(),
+            "input:1:first:x y".into(),
+            "missing:0:unstaged".into(),
+        ];
+        let dirs = cargo_roots::bindings(&inputs).unwrap();
+        let roots = cargo_roots::file_roots(&bindings).unwrap();
+        let args = args_from_file(files.clone(), &[], &roots, &dirs, None).unwrap();
+        assert_eq!(
+            args,
+            [
+                "-L${pwd}/first:x y/lib/../lib=a",
+                "-Lmanual",
+                "-Lframework=${pwd}/second",
+            ]
+        );
+        let mut conflicting = bindings.to_vec();
+        conflicting.extend([files[0].clone(), "1,0".into()]);
+        let conflicts = cargo_roots::file_roots(&conflicting).unwrap();
+        assert!(args_from_file(files, &[], &conflicts, &dirs, None).is_err());
+    }
+
+    #[test]
+    fn select_binary_before_resolving_required_linker_inputs() {
+        let tmp = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
+        let path = tmp.join("named.binlinkflags").display().to_string();
+        std::fs::write(
+            &path,
+            "other=-Clink-arg=${pwd}/${cargo_data:0}/missing.o\n\
+             unstaged=-Clink-arg=-L${pwd}/${cargo_data:0}\n\
+             chosen=-Clink-arg=-L${pwd}/${cargo_data:1}/lib\n\
+             =-Clink-arg=${pwd}/${cargo_data:1}/lib=a.o",
+        )
+        .unwrap();
+        let files = [path.clone(), "0,1".into()];
+        let roots = cargo_roots::file_roots(&files).unwrap();
+        let inputs = ["default:0:absent".into(), "input:1:staged".into()];
+        let dirs = cargo_roots::bindings(&inputs).unwrap();
+        let read = |name| args_from_file(vec![path.clone()], &[], &roots, &dirs, Some(name));
+        assert_eq!(
+            read("chosen").unwrap(),
+            [
+                "-Clink-arg=-L${pwd}/staged/lib",
+                "-Clink-arg=${pwd}/staged/lib=a.o"
+            ]
+        );
+        assert!(read("other").is_err());
+        assert!(read("unstaged").is_err());
+    }
+
+    #[test]
+    fn cargo_env_uses_the_winning_files_roots_after_stamping() {
+        let tmp = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
+        let cargo = tmp.join("cargo.env").display().to_string();
+        let user = tmp.join("user.env").display().to_string();
+        std::fs::write(
+            &cargo,
+            "PATH_A=${pwd}/${cargo_data:1}/{STABLE_LABEL}/a.h\nPATH_B=${pwd}/${cargo_data:0}\nPATH_C=${pwd}/${cargo_data:0}",
+        )
+        .unwrap();
+        std::fs::write(&user, "PATH_C=${pwd}/${cargo_data:0}/literal").unwrap();
+        let bindings = [cargo.clone(), "1,0".into()];
+        let inputs = ["input:0:mapped".into(), "missing:1:configured".into()];
+        let stamped =
+            HashMap::from([("PATH_A".into(), "${pwd}/${cargo_data:1}/release/a.h".into())]);
+        let vars = env_from_files(
+            vec![cargo, user],
+            stamped,
+            &cargo_roots::file_roots(&bindings).unwrap(),
+            &cargo_roots::bindings(&inputs).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(vars["PATH_A"], "${pwd}/mapped/release/a.h");
+        assert_eq!(vars["PATH_B"], "${pwd}/configured");
+        assert_eq!(vars["PATH_C"], "${pwd}/${cargo_data:0}/literal");
+    }
+
+    #[test]
+    fn invalid_cargo_searches_are_never_silently_omitted() {
+        let resolve =
+            |arg: &str| resolve_cargo_arg("search", arg.into(), Some(&[0]), &HashMap::new());
+        for arg in [
+            "-L${pwd}/${cargo_data:1}",
+            "-L${pwd}/${cargo_data:+0}",
+            "-L${pwd}/${cargo_data:0",
+            "-L${pwd}/${cargo_data:0}/../other",
+        ] {
+            assert!(resolve(arg).is_err(), "{}", arg);
+        }
+        for arg in [
+            "-L${pwd}/${cargo_data:0}suffix",
+            "-Lunknown=${pwd}/${cargo_data:0}",
+            "-Cfoo=${pwd}/${cargo_data:0}",
+        ] {
+            assert_eq!(resolve(arg).unwrap().as_deref(), Some(arg));
+        }
+    }
 
     #[test]
     fn test_prepend_path() {

@@ -9,6 +9,7 @@ load(
 )
 load(
     "//rust/private:rustc.bzl",
+    "bind_cargo_paths",
     "collect_deps",
     "collect_inputs",
     "construct_arguments",
@@ -198,16 +199,18 @@ def _rust_unpretty_aspect_impl(target, ctx):
             dep_info = dep_info,
             linkstamp_outs = linkstamp_outs,
             ambiguous_libs = ambiguous_libs,
-            output_hash = determine_output_hash(crate_info.root, ctx.label),
+            output_hash = determine_output_hash(crate_info.root, ctx.label, ctx.rule.attr),
             rust_flags = rust_flags,
             out_dir = out_dir,
             build_env_files = build_env_files,
             build_flags_files = build_flags_files,
+            build_info = build_info,
             emit = ["metadata"],
             skip_expanding_rustc_env = True,
         )
 
         args.process_wrapper_flags.add("--stdout-file", unpretty_out)
+        bind_cargo_paths(args, compile_inputs, [unpretty_out], [toolchain.process_wrapper.executable])
 
         # Expand all macros and dump the source to stdout.
         # Tracking issue: https://github.com/rust-lang/rust/issues/43364
@@ -222,7 +225,6 @@ def _rust_unpretty_aspect_impl(target, ctx):
             mnemonic = mnemonic,
             progress_message = "Running Rust unpretty ({}) for %{{label}} ({})".format(mode, mnemonic),
             toolchain = "@rules_rust//rust:toolchain_type",
-            # execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
         )
 
     output_groups.update({"rust_unpretty": depset(outputs)})

@@ -24,6 +24,7 @@ load(
     "can_build_metadata",
     "can_use_metadata_for_pipelining",
     "generate_output_diagnostics",
+    "generated_crate_hash",
 )
 load("//extensions/prost:providers.bzl", "ProstProtoInfo")
 load(":prost_transform.bzl", "ProstTransformInfo")
@@ -33,6 +34,11 @@ RUST_EDITION = "2021"
 TOOLCHAIN_TYPE = "//extensions/prost:toolchain_type"
 
 def _create_proto_lang_toolchain(prost_toolchain):
+    # Older protobuf providers don't accept the separator for --descriptor_set_in.
+    kwargs = {}
+    if getattr(prost_toolchain, "host_path_separator", None):
+        kwargs["host_path_separator"] = prost_toolchain.host_path_separator
+
     proto_lang_toolchain = proto_common.ProtoLangToolchainInfo(
         out_replacement_format_flag = "--prost_out=%s",
         plugin_format_flag = prost_toolchain.prost_plugin_flag,
@@ -41,8 +47,11 @@ def _create_proto_lang_toolchain(prost_toolchain):
         provided_proto_sources = depset(),
         proto_compiler = prost_toolchain.prost_process_wrapper[DefaultInfo].files_to_run,
         protoc_opts = prost_toolchain.protoc_opts,
-        progress_message = "Generating Prost Rust proto for %{label} (ProstGenProto)",
-        mnemonic = "ProstGenProto",
+        progress_message = "Generating Rust with Prost for %{label}",
+        # Protobuf enables path mapping for GenProto with non-legacy outputs.
+        mnemonic = "GenProto",
+        output_files = "multiple",
+        **kwargs
     )
 
     return proto_lang_toolchain
@@ -56,13 +65,7 @@ def _compile_proto(
         deps,
         prost_toolchain,
         rustfmt_toolchain = None):
-    deps_info_file = ctx.actions.declare_file(ctx.label.name + ".prost_deps_info")
     dep_package_infos = [dep[ProstProtoInfo].package_info for dep in deps]
-    ctx.actions.write(
-        output = deps_info_file,
-        content = "\n".join([file.path for file in dep_package_infos]),
-    )
-
     package_info_file = ctx.actions.declare_file(ctx.label.name + ".prost_package_info")
     lib_rs = ctx.actions.declare_file("{}.lib.rs".format(ctx.label.name))
 
@@ -85,8 +88,8 @@ def _compile_proto(
     additional_args.add(proto_compiler.executable, format = "--protoc=%s")
     additional_args.add(ctx.label, format = "--label=%s")
     additional_args.add(lib_rs, format = "--out_librs=%s")
-    additional_args.add("--package_info_output={}".format("{}={}".format(crate_name, package_info_file.path)))
-    additional_args.add(deps_info_file, format = "--deps_info=%s")
+    additional_args.add(package_info_file, format = "--package_info_output={}=%s".format(crate_name))
+    additional_args.add_all(dep_package_infos, format_each = "--dep_package_info=%s")
     additional_args.add_joined(direct_crate_names, join_with = ",", format_joined = "--direct_dep_crate_names=%s")
     if prost_toolchain.compile_well_known_types:
         additional_args.add("--compile_well_known_types")
@@ -108,7 +111,7 @@ def _compile_proto(
         tools = depset(tools, transitive = [rustfmt_toolchain.all_files]).to_list()
 
     additional_inputs = depset(
-        [deps_info_file, proto_info.direct_descriptor_set] + [dep[ProstProtoInfo].package_info for dep in deps],
+        [proto_info.direct_descriptor_set] + dep_package_infos,
         transitive = [all_additional_srcs],
     )
 
@@ -120,7 +123,6 @@ def _compile_proto(
         additional_args = additional_args,
         generated_files = [lib_rs, package_info_file],
         proto_lang_toolchain_info = _create_proto_lang_toolchain(prost_toolchain),
-        plugin_output = ctx.bin_dir.path,
     )
 
     return lib_rs, package_info_file
@@ -168,7 +170,7 @@ def _compile_rust(
       A DepVariantInfo provider.
     """
     toolchain = ctx.toolchains["@rules_rust//rust:toolchain_type"]
-    output_hash = repr(hash(src.path + ".prost"))
+    output_hash = generated_crate_hash(src, ctx.label, ctx.attr) or repr(hash(src.path + ".prost"))
 
     lib_name = "{prefix}{name}-{lib_hash}{extension}".format(
         prefix = "lib",
@@ -204,6 +206,7 @@ def _compile_rust(
         ctx = ctx,
         attr = attr,
         toolchain = toolchain,
+        allow_path_mapping = True,
         crate_info_dict = dict(
             name = crate_name,
             type = "rlib",
@@ -417,7 +420,13 @@ def _rust_prost_library_impl(ctx):
     ]
 
 rust_prost_library = rule(
-    doc = "A rule for generating a Rust library using Prost.",
+    doc = """A rule for generating a Rust library using Prost.
+
+The generated crate honors `--@rules_rust//rust/settings:generated_crate_variant`.
+When linking distinct copies of a proto, keep the default or assign different
+variants to the underlying `proto_library` configurations. Renaming a wrapper
+does not distinguish the generated Rust types.
+""",
     implementation = _rust_prost_library_impl,
     attrs = {
         "proto": attr.label(
@@ -483,6 +492,7 @@ def _rust_prost_toolchain_impl(ctx):
         prost_process_wrapper = ctx.attr._prost_process_wrapper,
         prost_types = ctx.attr.prost_types,
         proto_compiler = proto_compiler,
+        host_path_separator = getattr(proto_toolchain, "host_path_separator", None),
         protoc_opts = ctx.fragments.proto.experimental_protoc_opts,
         tonic_opts = ctx.attr.tonic_opts,
         tonic_plugin = ctx.attr.tonic_plugin,

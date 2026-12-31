@@ -3,7 +3,8 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import")
-load("//rust:defs.bzl", "rust_shared_library")
+load("//rust:defs.bzl", "rust_common", "rust_shared_library")
+load("//test/unit:common.bzl", "assert_argv_contains_prefix_suffix")
 
 LIBNAMES = ["sterling", "cheryl", "lana", "pam", "malory", "cyril"]
 
@@ -17,6 +18,13 @@ def _no_version_test_impl(ctx):
 
     asserts.true(env, _is_in_argv(argv))
 
+    return analysistest.end(env)
+
+def _alwayslink_shared_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    tut = analysistest.target_under_test(env)
+    bin_dir = tut[rust_common.test_crate_info].crate.output.root.path
+    assert_argv_contains_prefix_suffix(env, tut.actions[0], "-Clink-arg=" + bin_dir + "/", "/libsterling.so")
     return analysistest.end(env)
 
 def _prefix_version_test_impl(ctx):
@@ -38,6 +46,10 @@ def _suffix_version_test_impl(ctx):
     return analysistest.end(env)
 
 no_version_test = analysistest.make(_no_version_test_impl)
+alwayslink_shared_test = analysistest.make(
+    _alwayslink_shared_test_impl,
+    config_settings = {"//command_line_option:experimental_output_paths": "strip"},
+)
 prefix_version_test = analysistest.make(_prefix_version_test_impl)
 suffix_version_test = analysistest.make(_suffix_version_test_impl)
 
@@ -61,6 +73,24 @@ def _test_linux():
     no_version_test(
         name = "linux_no_version_test",
         target_under_test = ":linux_no_version",
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+
+    cc_import(
+        name = "alwayslink_sterling",
+        alwayslink = True,
+        shared_library = "libsterling.so",
+    )
+    rust_shared_library(
+        name = "linux_alwayslink_shared",
+        srcs = ["a.rs"],
+        edition = "2018",
+        deps = [":alwayslink_sterling"],
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+    alwayslink_shared_test(
+        name = "linux_alwayslink_shared_test",
+        target_under_test = ":linux_alwayslink_shared",
         target_compatible_with = ["@platforms//os:linux"],
     )
 
@@ -97,6 +127,7 @@ def _test_linux():
 
     return [
         ":linux_no_version_test",
+        ":linux_alwayslink_shared_test",
         ":linux_suffix_version_test",
     ]
 

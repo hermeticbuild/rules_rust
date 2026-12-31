@@ -5,7 +5,7 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc/toolchains:fdo_profile.bzl", "fdo_profile")
 load("//rust:defs.bzl", "rust_binary", "rust_doc", "rust_library")
-load("//test/unit:common.bzl", "assert_argv_contains_prefix_not")
+load("//test/unit:common.bzl", "assert_argv_contains_prefix_not", "get_bin_dir_from_action")
 
 _CONFIG = {
     "//command_line_option:compilation_mode": "opt",
@@ -26,10 +26,13 @@ def _fdo_impl(ctx):
             continue
         seen.append(action.mnemonic)
         flags = [arg for arg in action.argv if arg.startswith("-Cprofile-")]
-        profiles = [f.path for f in action.inputs.to_list() if f.extension == "profdata"]
+        profiles = [f.short_path for f in action.inputs.to_list() if f.extension == "profdata"]
         if ctx.attr.phase == "use":
             asserts.equals(env, 1, len(profiles))
-            asserts.equals(env, ["-Cprofile-use=" + path for path in profiles], flags)
+
+            # The input File keeps its configured path even when rustc sees a mapped bin directory.
+            bin_dir = get_bin_dir_from_action(action)
+            asserts.equals(env, ["-Cprofile-use=" + bin_dir + "/" + path for path in profiles], flags)
         else:
             asserts.equals(env, [], profiles)
             asserts.equals(env, ["-Cprofile-generate=profiles"] if ctx.attr.phase == "generate" else [], flags)

@@ -20,7 +20,18 @@ use std::process::{Command, Output};
 
 pub const SUPPRESS_WARNINGS_ENV: &str = "RULES_RUST_SUPPRESS_BUILD_SCRIPT_WARNINGS";
 
+const DEP_OUT_DIR: &str = "${pwd}/${out_dir}";
+
+// Keep the original separator and suffix, including a trailing slash.
+fn strip_dir_prefix<'a>(value: &'a str, dir: &str) -> Option<&'a str> {
+    value
+        .strip_prefix(dir)
+        .filter(|tail| tail.is_empty() || tail.starts_with(std::path::is_separator))
+}
+
 pub mod cargo_manifest_dir;
+#[path = "../../../util/process_wrapper/cargo_roots.rs"]
+pub mod cargo_roots;
 pub mod vfs_overlay;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +47,19 @@ pub struct CompileAndLinkFlags {
     /// per line. An empty `BIN` applies to all binaries; the process wrapper
     /// selects named arguments before substituting execution paths.
     pub bin_link_flags: String,
+}
+
+impl CompileAndLinkFlags {
+    /// Check the two serialized files omitted from BuildInfo by the opt-in.
+    pub fn check_no_transitive_link_flags(&self) -> Result<(), &'static str> {
+        if !self.link_search_paths.is_empty() {
+            return Err("allow_transitive_path_mapping conflicts with rustc-link-search");
+        }
+        if !self.cdylib_link_flags.is_empty() {
+            return Err("allow_transitive_path_mapping conflicts with rustc-link-arg-cdylib or rustc-cdylib-link-arg");
+        }
+        Ok(())
+    }
 }
 
 /// Enum containing all the considered return value from the script
@@ -76,7 +100,7 @@ impl BuildScriptOutput {
                     BuildScriptOutput::LinkSearch(value) => (
                         "rustc-link-search",
                         value,
-                        Self::redact_flags(value, exec_root, out_dir),
+                        Self::redact_paths(value, exec_root, out_dir),
                     ),
                     BuildScriptOutput::Env(value) => (
                         "rustc-env",
@@ -275,14 +299,24 @@ impl BuildScriptOutput {
     }
 
     /// Convert a vector of [BuildScriptOutput] into a list of environment variables.
-    pub fn outputs_to_env(outputs: &[BuildScriptOutput], exec_root: &str, out_dir: &str) -> String {
+    pub fn outputs_to_env(
+        outputs: &[BuildScriptOutput],
+        exec_root: &str,
+        out_dir: &str,
+        directive_path_roots: &[&str],
+    ) -> String {
         outputs
             .iter()
             .filter_map(|x| {
                 if let BuildScriptOutput::Env(env) = x {
-                    Some(Self::escape_for_serializing(Self::redact_paths(
-                        env, exec_root, out_dir,
-                    )))
+                    let record = env
+                        .split_once('=')
+                        .and_then(|(key, value)| {
+                            Self::encode_directive_path(value, exec_root, directive_path_roots)
+                                .map(|path| format!("{key}={path}"))
+                        })
+                        .unwrap_or_else(|| Self::redact_paths(env, exec_root, out_dir));
+                    Some(Self::escape_for_serializing(record))
                 } else {
                     None
                 }
@@ -291,35 +325,59 @@ impl BuildScriptOutput {
             .join("\n")
     }
 
-    /// Convert a vector of [BuildScriptOutput] into a list of dependencies environment variables.
+    /// Only a leading path under this script's OUT_DIR, generated data or
+    /// a directory from dependency metadata can be rebound. Embedded paths
+    /// (including further entries in a list) can still depend on the layout.
     pub fn outputs_to_dep_env(
         outputs: &[BuildScriptOutput],
         crate_links: &str,
         exec_root: &str,
+        out_dir_abs: &str,
+        directive_path_roots: &[&str],
     ) -> String {
         let prefix = format!("DEP_{}_", crate_links.replace('-', "_").to_uppercase());
         outputs
             .iter()
             .filter_map(|x| {
                 if let BuildScriptOutput::DepEnv(env) = x {
-                    Some(format!(
-                        "{}{}",
-                        prefix,
-                        // Do NOT redact the producer's out_dir to the generic
-                        // `${out_dir}` token here: DEP_* env vars are consumed
-                        // by *downstream* crates' build scripts, whose runner
-                        // only substitutes `${pwd}` and whose own out_dir
-                        // points to a different directory, so the token would
-                        // resolve incorrectly (or not at all). Only the exec
-                        // root is safe to substitute.
-                        Self::escape_for_serializing(Self::redact_exec_root(env, exec_root))
-                    ))
+                    let (key, value) = env.split_once('=').expect("DepEnv is a KEY=VALUE record");
+                    let record = match strip_dir_prefix(value, out_dir_abs) {
+                        Some(suffix) => {
+                            let suffix = Self::redact_dir_suffix(suffix, exec_root);
+                            format!("{key}={DEP_OUT_DIR}{suffix}")
+                        }
+                        None => Self::encode_directive_path(value, exec_root, directive_path_roots)
+                            .map(|path| format!("{key}={path}"))
+                            .unwrap_or_else(|| Self::redact_exec_root(env, exec_root)),
+                    };
+                    Some(format!("{prefix}{}", Self::escape_for_serializing(record)))
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The full `${pwd}/${out_dir}` prefix is reserved in owned metadata,
+    /// even without mapping. Supplied files retain their usual `${pwd}`
+    /// expansion. A bare `${out_dir}` always remains literal.
+    pub fn resolve_dep_env_value(
+        value: &str,
+        exec_root: &Path,
+        owners: &[String],
+    ) -> Result<String, &'static str> {
+        if let Some(suffix) = strip_dir_prefix(value, DEP_OUT_DIR) {
+            match owners {
+                [] => (),
+                [dir] => {
+                    let suffix = suffix.replace("${pwd}", &exec_root.to_string_lossy());
+                    return Ok(format!("{}{suffix}", exec_root.join(dir).display()));
+                }
+                _ => return Err("ambiguous OUT_DIR"),
+            }
+        }
+        Ok(value.replace("${pwd}", &exec_root.to_string_lossy()))
     }
 
     /// Convert a vector of [BuildScriptOutput] into a flagfile.
@@ -327,6 +385,7 @@ impl BuildScriptOutput {
         outputs: &[BuildScriptOutput],
         exec_root: &str,
         out_dir: &str,
+        directive_path_roots: &[&str],
     ) -> CompileAndLinkFlags {
         let mut compile_flags = Vec::new();
         let mut link_flags = Vec::new();
@@ -334,39 +393,86 @@ impl BuildScriptOutput {
         let mut cdylib_link_flags = Vec::new();
         let mut bin_link_flags = Vec::new();
 
+        // An object or search directory may belong to a different script.
+        // Leave paths embedded in linker-specific syntax such as -Wl,... opaque.
+        let link_arg = |value: &str| {
+            let (prefix, path) = cargo_roots::link_arg_path(value);
+            let path = Self::encode_directive_path(path, exec_root, directive_path_roots)
+                .unwrap_or_else(|| Self::redact_paths(path, exec_root, out_dir));
+            format!("{prefix}{path}")
+        };
+
         for flag in outputs {
             match flag {
                 BuildScriptOutput::Cfg(e) => compile_flags.push(format!("--cfg={e}")),
-                BuildScriptOutput::Flags(e) => compile_flags.push(e.to_owned()),
-                BuildScriptOutput::LinkArg(e) => compile_flags.push(format!("-Clink-arg={e}")),
-                BuildScriptOutput::CdylibLinkArg(e) => {
-                    cdylib_link_flags.push(format!("-Clink-arg={e}"))
+                BuildScriptOutput::Flags(e) => {
+                    // A -L argument in rustc-flags belongs to this crate only.
+                    // Encode its directory without promoting it to a transitive search.
+                    let encoded = Self::encode_link_search(e, exec_root, directive_path_roots);
+                    compile_flags
+                        .push(encoded.unwrap_or_else(|| Self::redact_paths(e, exec_root, out_dir)));
                 }
-                BuildScriptOutput::BinLinkArg(e) => bin_link_flags.push(format!("=-Clink-arg={e}")),
+                BuildScriptOutput::LinkArg(e) => compile_flags.push(link_arg(e)),
+                BuildScriptOutput::CdylibLinkArg(e) => cdylib_link_flags.push(link_arg(e)),
+                BuildScriptOutput::BinLinkArg(e) => {
+                    bin_link_flags.push(format!("={}", link_arg(e)))
+                }
                 BuildScriptOutput::NamedBinLinkArg { name, flag } => {
-                    bin_link_flags.push(format!("{name}=-Clink-arg={flag}"));
+                    bin_link_flags.push(format!("{name}={}", link_arg(flag)));
                 }
                 BuildScriptOutput::LinkLib(e) => link_flags.push(format!("-l{e}")),
-                BuildScriptOutput::LinkSearch(e) => link_search_paths.push(format!("-L{e}")),
+                BuildScriptOutput::LinkSearch(e) => {
+                    let arg = format!("-L{e}");
+                    let encoded = Self::encode_link_search(&arg, exec_root, directive_path_roots);
+                    link_search_paths.push(
+                        encoded.unwrap_or_else(|| Self::redact_paths(&arg, exec_root, out_dir)),
+                    );
+                }
                 _ => {}
             }
         }
 
         CompileAndLinkFlags {
             compile_flags: compile_flags.join("\n"),
-            link_flags: Self::redact_flags(&link_flags.join("\n"), exec_root, out_dir),
-            link_search_paths: Self::redact_flags(
-                &link_search_paths.join("\n"),
-                exec_root,
-                out_dir,
-            ),
-            cdylib_link_flags: Self::redact_flags(
-                &cdylib_link_flags.join("\n"),
-                exec_root,
-                out_dir,
-            ),
-            bin_link_flags: Self::redact_flags(&bin_link_flags.join("\n"), exec_root, out_dir),
+            link_flags: Self::redact_paths(&link_flags.join("\n"), exec_root, out_dir),
+            link_search_paths: link_search_paths.join("\n"),
+            cdylib_link_flags: cdylib_link_flags.join("\n"),
+            bin_link_flags: bin_link_flags.join("\n"),
         }
+    }
+
+    fn encode_link_search(arg: &str, exec_root: &str, roots: &[&str]) -> Option<String> {
+        let (prefix, path) = cargo_roots::search_path(arg)?;
+        Self::encode_directive_path(path, exec_root, roots).map(|path| format!("{prefix}{path}"))
+    }
+
+    /// Only rebind a leading absolute path with the same spelling as the
+    /// execroot and Bazel's generated directory. Relative paths, changed
+    /// separators, symlink aliases, paths escaping the directory and embedded
+    /// paths retain the existing redaction and may remain layout-dependent.
+    /// The leading `${pwd}/${cargo_data:N}` form is reserved in indexed files.
+    fn encode_directive_path(path: &str, exec_root: &str, roots: &[&str]) -> Option<String> {
+        let path = path
+            .strip_prefix(exec_root)?
+            .strip_prefix(std::path::is_separator)?;
+        roots.iter().enumerate().find_map(|(index, root)| {
+            let suffix = path.strip_prefix(root)?;
+            if !cargo_roots::is_within_root(suffix) {
+                return None;
+            }
+            let suffix = Self::redact_dir_suffix(suffix, exec_root);
+            Some(format!("${{pwd}}/${{cargo_data:{index}}}{suffix}"))
+        })
+    }
+
+    // Keep the separator even if the relative path starts with the same
+    // components as the execroot.
+    fn redact_dir_suffix(suffix: &str, exec_root: &str) -> String {
+        if suffix.is_empty() {
+            return String::new();
+        }
+        let (separator, relative) = suffix.split_at(1);
+        format!("{separator}{}", Self::redact_exec_root(relative, exec_root))
     }
 
     fn redact_exec_root(value: &str, exec_root: &str) -> String {
@@ -387,30 +493,17 @@ impl BuildScriptOutput {
             .replace(&format!("{exec_root}="), "${pwd}=")
     }
 
-    /// Redact for env vars: uses the generic `${out_dir}` token, resolved
-    /// by `process_wrapper`'s `--out-dir` flag. Safe because env files are
-    /// only consumed by the target that directly owns the build script.
+    /// Keep the writer's directory symbolic. The wrapper resolves it in the
+    /// reader's layout, using the flag file's owner for transitive flags.
+    /// Raw flag readers must now bind `${out_dir}` per file instead of
+    /// substituting a key containing the producer's configured path.
+    /// This does not rebind paths owned by other build scripts or tools.
     fn redact_paths(value: &str, exec_root: &str, out_dir: &str) -> String {
         let with_pwd = Self::redact_exec_root(value, exec_root);
         if out_dir.is_empty() {
             with_pwd
         } else {
             with_pwd.replace(out_dir, "${out_dir}")
-        }
-    }
-
-    /// Redact for flags (link flags, link search paths): uses the full
-    /// `out_dir` relative path as the substitution key so each build
-    /// script gets a unique token. This avoids collisions when flag files
-    /// are consumed transitively by a target whose `--out-dir` points to
-    /// a different build script. The corresponding `--subst` entries are
-    /// added on the Starlark side for every transitive build info.
-    fn redact_flags(value: &str, exec_root: &str, out_dir: &str) -> String {
-        let with_pwd = Self::redact_exec_root(value, exec_root);
-        if out_dir.is_empty() {
-            with_pwd
-        } else {
-            with_pwd.replace(out_dir, &format!("${{{out_dir}}}"))
         }
     }
 
@@ -471,15 +564,21 @@ mod tests {
             BuildScriptOutput::Env("no_trailing_newline=true".to_owned())
         );
         assert_eq!(
-            BuildScriptOutput::outputs_to_dep_env(&result, "ssh2", "/some/absolute/path"),
+            BuildScriptOutput::outputs_to_dep_env(
+                &result,
+                "ssh2",
+                "/some/absolute/path",
+                "/some/absolute/path/out",
+                &[],
+            ),
             "DEP_SSH2_VERSION=123\nDEP_SSH2_VERSION_NUMBER=1010107f\nDEP_SSH2_INCLUDE_PATH=${pwd}/include".to_owned()
         );
         assert_eq!(
-            BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", ""),
+            BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", "", &[]),
             "FOO=BAR\nBAR=FOO\nSOME_PATH=${pwd}/beep\nno_trailing_newline=true".to_owned()
         );
         assert_eq!(
-            BuildScriptOutput::outputs_to_flags(&result, "/some/absolute/path", ""),
+            BuildScriptOutput::outputs_to_flags(&result, "/some/absolute/path", "", &[]),
             CompileAndLinkFlags {
                 // -Lblah was output as a rustc-flags, so even though it probably _should_ be a link
                 // flag, we don't treat it like one.
@@ -518,6 +617,20 @@ non-assignment-instructions-are-ignored",
         from_read_buffer_to_env_and_flags_test_impl(buff);
     }
 
+    #[test]
+    fn transitive_path_mapping_rejects_only_exported_link_records() {
+        let check = |line| {
+            let output = BuildScriptOutput::new(line, false).unwrap();
+            BuildScriptOutput::outputs_to_flags(&[output], "/exec", "out", &[])
+                .check_no_transitive_link_flags()
+        };
+        assert!(check("cargo::rustc-link-search=native=lib").is_err());
+        assert!(check("cargo::rustc-link-arg-cdylib=-Llib").is_err());
+        assert!(check("cargo:rustc-cdylib-link-arg=-Llib").is_err());
+        assert!(check("cargo:rustc-flags=-Lnative=lib").is_ok());
+        assert!(check("cargo:rustc-link-arg-bins=-Llib").is_ok());
+    }
+
     // https://github.com/bazelbuild/rules_rust/issues/4299
     #[test]
     fn scoped_link_args_preserve_names_order_and_paths() {
@@ -530,7 +643,7 @@ non-assignment-instructions-are-ignored",
              cargo::rustc-link-arg-bins=-after",
         );
         let result = BuildScriptOutput::outputs_from_reader(BufReader::new(buff), false);
-        let flags = BuildScriptOutput::outputs_to_flags(&result, "/exec", "out");
+        let flags = BuildScriptOutput::outputs_to_flags(&result, "/exec", "out", &[]);
         assert_eq!(
             flags.cdylib_link_flags,
             "-Clink-arg=-first\n-Clink-arg=-second"
@@ -538,12 +651,42 @@ non-assignment-instructions-are-ignored",
         assert_eq!(
             flags.bin_link_flags,
             "=-Clink-arg=-before\n\
-             my-bin=-Clink-arg=${pwd}/${out}/file=with=equals\n\
+             my-bin=-Clink-arg=${pwd}/${out_dir}/file=with=equals\n\
              my_bin=-Clink-arg=-other\n\
              =-Clink-arg=-after"
         );
         assert_eq!(flags.compile_flags, "");
         assert_eq!(flags.link_flags, "");
+    }
+
+    #[test]
+    fn link_args_keep_their_scope_and_order_for_indexed_paths() {
+        let lines = "cargo:rustc-link-arg=/exec/tree/main.o\n\
+                     cargo:rustc-link-arg-cdylib=/exec/tree/shared.o\n\
+                     cargo:rustc-link-arg-bins=/exec/tree/all.o\n\
+                     cargo:rustc-link-arg-bin=app=/exec/tree/app.o\n\
+                     cargo:rustc-link-arg-bin=app=-L/exec/tree\n\
+                     cargo:rustc-link-arg-bin=app=-L/exec/out\n\
+                     cargo:rustc-link-arg-bin=app=-lchoice";
+        let outputs =
+            BuildScriptOutput::outputs_from_reader(BufReader::new(Cursor::new(lines)), false);
+        let flags = BuildScriptOutput::outputs_to_flags(&outputs, "/exec", "out", &["tree"]);
+        assert_eq!(
+            flags.compile_flags,
+            "-Clink-arg=${pwd}/${cargo_data:0}/main.o"
+        );
+        assert_eq!(
+            flags.cdylib_link_flags,
+            "-Clink-arg=${pwd}/${cargo_data:0}/shared.o"
+        );
+        assert_eq!(
+            flags.bin_link_flags,
+            "=-Clink-arg=${pwd}/${cargo_data:0}/all.o\n\
+             app=-Clink-arg=${pwd}/${cargo_data:0}/app.o\n\
+             app=-Clink-arg=-L${pwd}/${cargo_data:0}\n\
+             app=-Clink-arg=-L${pwd}/${out_dir}\n\
+             app=-Clink-arg=-lchoice"
+        );
     }
 
     #[test]
@@ -594,7 +737,7 @@ cargo::rustc-env=valid2=2
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(result.len(), 2);
         assert_eq!(
-            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", ""),
+            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", "", &[]),
             "valid1=1\nvalid2=2"
         );
     }
@@ -613,7 +756,7 @@ cargo:rustc-env=valid2=2
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(result.len(), 2);
         assert_eq!(
-            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", ""),
+            &BuildScriptOutput::outputs_to_env(&result, "/some/absolute/path", "", &[]),
             "valid1=1\nvalid2=2"
         );
     }
@@ -654,7 +797,7 @@ cargo::rustc-env=OTHER=/abs/exec_root2/file.rs
         let reader = BufReader::new(buff);
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(
-            BuildScriptOutput::outputs_to_env(&result, "/abs/exec_root", ""),
+            BuildScriptOutput::outputs_to_env(&result, "/abs/exec_root", "", &[]),
             "CARGO_ENCODED_RUSTFLAGS=--sysroot=${pwd}/sysroot\x1f--remap-path-prefix=${pwd}=.\nOTHER=/abs/exec_root2/file.rs"
         );
     }
@@ -682,40 +825,100 @@ cargo::rustc-env=BAR=/abs/exec_root/elsewhere/file.rs
                 &result,
                 "/abs/exec_root",
                 "bazel-out/cfg/bin/_bs.out_dir",
+                &[],
             ),
             "FOO=${pwd}/${out_dir}/op.rs\nBAR=${pwd}/elsewhere/file.rs"
         );
     }
 
-    /// Verify that `DEP_*` values referencing the producer's `out_dir` keep
-    /// the real path (with only the exec root substituted). Dep env files are
-    /// consumed by *downstream* crates' build scripts, whose runner only
-    /// substitutes `${pwd}` and whose own `out_dir` points to a different
-    /// directory, so a `${out_dir}` token would be left unresolved (e.g.
-    /// libssh2-sys failing to find `zlib.h` from libz-sys's `DEP_Z_INCLUDE`).
     #[test]
-    fn out_dir_in_dep_env_value_is_not_redacted_to_substitution_token() {
+    fn relayed_paths_use_the_same_directory_in_env_and_metadata() {
+        let outputs = [
+            BuildScriptOutput::Env("HEADER=/exec/dep.out_dir/lib/../a=b.h".into()),
+            BuildScriptOutput::DepEnv("HEADER=/exec/dep.out_dir/lib/../a=b.h".into()),
+            BuildScriptOutput::Env("OWN=/exec/own.out_dir/value".into()),
+            BuildScriptOutput::Env("TEXT=prefix:/exec/dep.out_dir/value".into()),
+        ];
+        let roots = ["another", "dep.out_dir"];
+        assert_eq!(
+            BuildScriptOutput::outputs_to_env(&outputs, "/exec", "own.out_dir", &roots),
+            "HEADER=${pwd}/${cargo_data:1}/lib/../a=b.h\n\
+             OWN=${pwd}/${out_dir}/value\n\
+             TEXT=prefix:${pwd}/dep.out_dir/value"
+        );
+        assert_eq!(
+            BuildScriptOutput::outputs_to_dep_env(
+                &outputs,
+                "z",
+                "/exec",
+                "/exec/own.out_dir",
+                &roots,
+            ),
+            "DEP_Z_HEADER=${pwd}/${cargo_data:1}/lib/../a=b.h"
+        );
+    }
+
+    #[test]
+    fn dep_env_relocates_only_leading_paths_under_owned_directories() {
         let buff = Cursor::new(
             "
-cargo::include=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/include
+cargo:include=/abs/exec_root/bazel-out/cfg/z.out_dir/include=a
+cargo::metadata=root=/abs/exec_root/bazel-out/cfg/z.out_dir
+cargo::metadata=sibling=/abs/exec_root/bazel-out/cfg/z.out_dir.other
+cargo:header=/abs/exec_root/bazel-out/cfg/z.out_dir/abs/exec_rooted/header.h
+cargo:nested=/abs/exec_root/bazel-out/cfg/z.out_dir/abs/exec_root/header.h
+cargo:list=/abs/exec_root/bazel-out/cfg/z.out_dir/a:/abs/exec_root/other
+cargo:token=${out_dir}
+cargo:external=/abs/exec_root/bazel-out/cfg/data/include=a
+cargo:suffix=/abs/exec_root/bazel-out/cfg/database
+cargo:embedded=prefix:/abs/exec_root/bazel-out/cfg/data
 ",
         );
         let reader = BufReader::new(buff);
         let result = BuildScriptOutput::outputs_from_reader(reader, true);
         assert_eq!(
-            BuildScriptOutput::outputs_to_dep_env(&result, "z", "/abs/exec_root"),
-            "DEP_Z_INCLUDE=${pwd}/bazel-out/cfg/bin/pkg/_bs.out_dir/include"
+            BuildScriptOutput::outputs_to_dep_env(
+                &result,
+                "z",
+                "/abs/exec_root",
+                "/abs/exec_root/bazel-out/cfg/z.out_dir",
+                &["bazel-out/cfg/data"],
+            ),
+            "DEP_Z_INCLUDE=${pwd}/${out_dir}/include=a\n\
+             DEP_Z_ROOT=${pwd}/${out_dir}\n\
+             DEP_Z_SIBLING=${pwd}/bazel-out/cfg/z.out_dir.other\n\
+             DEP_Z_HEADER=${pwd}/${out_dir}/abs/exec_rooted/header.h\n\
+             DEP_Z_NESTED=${pwd}/${out_dir}/abs/exec_root/header.h\n\
+             DEP_Z_LIST=${pwd}/${out_dir}/a:${pwd}/other\n\
+             DEP_Z_TOKEN=${out_dir}\n\
+             DEP_Z_EXTERNAL=${pwd}/${cargo_data:0}/include=a\n\
+             DEP_Z_SUFFIX=${pwd}/bazel-out/cfg/database\n\
+             DEP_Z_EMBEDDED=prefix:${pwd}/bazel-out/cfg/data"
         );
     }
 
-    /// Link search paths use the full `out_dir` path as the substitution
-    /// key so each build script gets a unique token. This avoids
-    /// collisions when the flag file is consumed transitively by a target
-    /// whose `--out-dir` points to a different build script.
     #[test]
-    fn out_dir_in_flags_uses_full_path_as_substitution_key() {
+    fn dep_env_needs_a_unique_owner_only_for_symbolic_paths() {
+        let root = Path::new("execroot");
+        let owners = ["first".to_owned(), "second".to_owned()];
+        let resolve = |value| BuildScriptOutput::resolve_dep_env_value(value, root, &owners);
+        assert_eq!(resolve("${out_dir}"), Ok("${out_dir}".to_owned()));
+        assert_eq!(
+            resolve("${pwd}/${out_dir}/header.h"),
+            Err("ambiguous OUT_DIR")
+        );
+        assert_eq!(
+            BuildScriptOutput::resolve_dep_env_value("${pwd}/${out_dir}", root, &[]),
+            Ok("execroot/${out_dir}".to_owned())
+        );
+    }
+
+    #[test]
+    fn out_dir_in_flags_is_independent_of_the_writer_layout() {
         let buff = Cursor::new(
             "
+cargo:rustc-link-arg=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/file.o
+cargo::rustc-flags=-Lnative=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir/lib
 cargo::rustc-link-search=/abs/exec_root/bazel-out/cfg/bin/pkg/_bs.out_dir
 cargo::rustc-link-search=/abs/exec_root/other/path
 ",
@@ -727,15 +930,47 @@ cargo::rustc-link-search=/abs/exec_root/other/path
                 &result,
                 "/abs/exec_root",
                 "bazel-out/cfg/bin/pkg/_bs.out_dir",
+                &[],
             ),
             CompileAndLinkFlags {
-                compile_flags: "".to_owned(),
+                compile_flags:
+                    "-Clink-arg=${pwd}/${out_dir}/file.o\n-Lnative=${pwd}/${out_dir}/lib".to_owned(),
                 link_flags: "".to_owned(),
-                link_search_paths:
-                    "-L${pwd}/${bazel-out/cfg/bin/pkg/_bs.out_dir}\n-L${pwd}/other/path".to_owned(),
+                link_search_paths: "-L${pwd}/${out_dir}\n-L${pwd}/other/path".to_owned(),
                 cdylib_link_flags: "".to_owned(),
                 bin_link_flags: "".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn link_search_paths_refer_to_generated_data_by_index() {
+        let lines = "cargo:rustc-link-search=/exec/b/tree/lib=one\n\
+                     cargo::rustc-link-search=native=/exec/a/tree\n\
+                     cargo:rustc-link-search=dependency=/exec/a/tree/lib/../other\n\
+                     cargo:rustc-link-search=framework=/exec/b/tree/with spaces/\n\
+                     cargo:rustc-link-search=crate=/exec/b/tree/lib\n\
+                     cargo:rustc-link-search=all=/exec/a/tree/exec/lib\n\
+                     cargo:rustc-link-search=a/tree/lib\n\
+                     cargo:rustc-link-search=/exec/a/tree.other\n\
+                     cargo:rustc-link-search=/exec/a/tree/../sibling\n\
+                     cargo:rustc-link-search=/exec/own/lib";
+        let outputs =
+            BuildScriptOutput::outputs_from_reader(BufReader::new(lines.as_bytes()), false);
+        let roots = ["a/tree", "b/tree"];
+        let flags = BuildScriptOutput::outputs_to_flags(&outputs, "/exec", "own", &roots);
+        assert_eq!(
+            flags.link_search_paths,
+            "-L${pwd}/${cargo_data:1}/lib=one\n\
+             -Lnative=${pwd}/${cargo_data:0}\n\
+             -Ldependency=${pwd}/${cargo_data:0}/lib/../other\n\
+             -Lframework=${pwd}/${cargo_data:1}/with spaces/\n\
+             -Lcrate=${pwd}/${cargo_data:1}/lib\n\
+             -Lall=${pwd}/${cargo_data:0}/exec/lib\n\
+             -La/tree/lib\n\
+             -L${pwd}/a/tree.other\n\
+             -L${pwd}/a/tree/../sibling\n\
+             -L${pwd}/${out_dir}/lib"
         );
     }
 

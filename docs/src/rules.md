@@ -13,7 +13,8 @@
 
 ## 3rd party rules
 
-- [rust_bindgen](rust_bindgen.md): rules for generating C++ bindings.
+- [rust_bindgen](rust_bindgen.md) generates Rust bindings to C and C++.
+  See [path mapping with generated headers](path_mapping.md#bindgen).
 - [rust_prost](rust_prost.md): rules for generating [protobuf](https://developers.google.com/protocol-buffers) and [gRPC](https://grpc.io) stubs using [prost](https://github.com/tokio-rs/prost).
 - [rust_pyo3](rust_pyo3.md): Bazel rules for [PyO3](https://pyo3.rs/v0.23.4/).
 - [rust_wasm_bindgen](rust_wasm_bindgen.md): rules for generating [WebAssembly](https://www.rust-lang.org/what/wasm) bindings.

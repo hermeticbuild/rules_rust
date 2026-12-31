@@ -11,11 +11,18 @@ load("//rust:defs.bzl", "rust_common")
 load("//rust:rust_common.bzl", "BuildInfo", "DepInfo")
 
 # buildifier: disable=bzl-visibility
+load("//rust/private:cargo_roots.bzl", "bind_cargo_roots")
+
+# buildifier: disable=bzl-visibility
+load("//rust/private:location_expansion.bzl", "location_expansion")
+
+# buildifier: disable=bzl-visibility
 load(
     "//rust/private:rustc.bzl",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
-    "get_linker_and_args",
+    "has_generated_rustc_flags",
+    "linker",
 )
 
 # buildifier: disable=bzl-visibility
@@ -70,46 +77,68 @@ rather than going through this rule.
     executable = True,
 )
 
-def get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration):
-    """Gather cc environment variables from the given `cc_toolchain`
+def _native_config(ctx, toolchain, cc_toolchain, feature_configuration):
+    link = linker.configure(ctx, "bin", toolchain, cc_toolchain, feature_configuration, None, False)
+    c, cxx = None, None
+    if cc_toolchain:
+        c = cc_common.create_compile_variables(
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.conlyopts,
+        )
+        cxx = cc_common.create_compile_variables(
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.cxxopts,
+        )
+    return struct(
+        link = link,
+        c = c,
+        cxx = cxx,
+        path_separator = ";" if "windows" in toolchain.exec_triple.str else ":",
+    )
 
-    Args:
-        ctx (ctx): The current rule's context.
-        cc_toolchain (cc_toolchain): The current rule's `cc_toolchain`.
-        feature_configuration (FeatureConfiguration): Class used to construct command lines from CROSSTOOL features.
+def _native_env(config, overlays = None, runfiles_dir = None):
+    env = dict(linker.env(config.link))
+    env["LDFLAGS"] = " ".join(_pwd_flags(linker.args(config.link), overlays, runfiles_dir))
+    env["CFLAGS"] = ""
+    env["CXXFLAGS"] = ""
+    if config.c == None:
+        return env
 
-    Returns:
-        tuple: A tuple of the following items:
-            - (sequence): A flattened list of C command line flags.
-            - (sequence): A flattened list of CXX command line flags.
-            - (dict): C environment variables to be set for this configuration.
-    """
-    c_compile_variables = cc_common.create_compile_variables(
-        feature_configuration = feature_configuration,
-        cc_toolchain = cc_toolchain,
-        user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.conlyopts,
-    )
-    cxx_compile_variables = cc_common.create_compile_variables(
-        feature_configuration = feature_configuration,
-        cc_toolchain = cc_toolchain,
-        user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.cxxopts,
-    )
-    cc_c_args = cc_common.get_memory_inefficient_command_line(
-        feature_configuration = feature_configuration,
+    # MSVC requires INCLUDE to be set.
+    include = cc_common.get_environment_variables(
+        feature_configuration = config.link.feature_configuration,
         action_name = ACTION_NAMES.c_compile,
-        variables = c_compile_variables,
-    )
-    cc_cxx_args = cc_common.get_memory_inefficient_command_line(
-        feature_configuration = feature_configuration,
-        action_name = ACTION_NAMES.cpp_compile,
-        variables = cxx_compile_variables,
-    )
-    cc_env = cc_common.get_environment_variables(
-        feature_configuration = feature_configuration,
-        action_name = ACTION_NAMES.c_compile,
-        variables = c_compile_variables,
-    )
-    return cc_c_args, cc_cxx_args, cc_env
+        variables = config.c,
+    ).get("INCLUDE")
+    if include:
+        env["INCLUDE"] = config.path_separator.join(_pwd_paths(include.split(config.path_separator)))
+
+    # cc-rs uses these flags to determine the Apple deployment target.
+    for key, action, variables in [
+        ("CFLAGS", ACTION_NAMES.c_compile, config.c),
+        ("CXXFLAGS", ACTION_NAMES.cpp_compile, config.cxx),
+    ]:
+        flags = cc_common.get_memory_inefficient_command_line(
+            feature_configuration = config.link.feature_configuration,
+            action_name = action,
+            variables = variables,
+        )
+        if config.link.target_abi != "msvc":
+            # gcc forwards only -fdebug-prefix-map to a separate assembler.
+            flags = flags + ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
+        env[key] = " ".join(_pwd_flags(flags, overlays, runfiles_dir))
+    return env
+
+def _native_assignments(request):
+    # Re-expand each C++ action once for the keys still owned by the toolchain.
+    values = _native_env(request.config)
+    assignments = []
+    for key, suffix in request.suffixes.items():
+        tail = "".join([part.path if type(part) == "File" else part for part in suffix])
+        assignments.append("--env=" + key + "=" + values[key] + tail)
+    return assignments
 
 # These get replaced with the non-hermetic values magically, and result in
 # absolute paths, so they shouldn't have PWD prefixed.
@@ -411,6 +440,13 @@ def _manifest_dir_rlocationpath(rlocationpath, manifest_rlocation_prefix):
 
     return None
 
+def _build_script_output_prefix(ctx):
+    # A crate and one of its proc macros can depend on the same build script.
+    # Distinguish their trees and cdylib argument files after stripping so
+    # the wrapper binds each file to the right OUT_DIR.
+    role = ".exec" if ctx.attr.encode_directive_paths and ctx.configuration.is_tool_configuration() else ""
+    return ctx.label.name + role
+
 def _create_runfiles_dir(
         ctx,
         script,
@@ -442,7 +478,7 @@ def _create_runfiles_dir(
             - Runfile inputs needed by the action.
             - The args required to create the directory.
     """
-    runfiles_dir = ctx.actions.declare_directory(ctx.label.name + ".crf")
+    runfiles_dir = ctx.actions.declare_directory(_build_script_output_prefix(ctx) + ".crf")
 
     fake_exe = ctx.executable.data_runfiles
 
@@ -472,6 +508,69 @@ def _create_runfiles_dir(
 def _get_dirname(file):
     return file.dirname
 
+def _env_path(source, format = "%s", map_each = None):
+    """Keep the File or tool selection until Bazel expands the runner's arguments."""
+    return struct(source = source, format = format, map_each = map_each)
+
+def _build_script_env_locations(ctx, data, known_variables, expanded, toolchain, cargo, output_root):
+    """Return generated location tokens by key, or None to keep configured paths."""
+
+    # A caller's toolchains may have supplied different Make variables. Only
+    # bind the selected tools when their exact paths match the substitution.
+    tools = {"RUSTC": toolchain.rustc, "RUSTDOC": toolchain.rust_doc, "CARGO": cargo.cargo}
+    variable_files = {}
+    for name, path in known_variables.items():
+        file = tools.get(name)
+        if file and file.path == path:
+            variable_files[name] = file
+
+    expander = location_expansion.make(ctx, data, known_variables, variable_files)
+    locations = {}
+    for key, value in ctx.attr.build_script_env.items():
+        if "$(" not in value:
+            continue
+        tokens = expander.tokens(value)
+
+        # Implicit Make variables such as $(RUST_SYSROOT) need not appear in
+        # known_variables. Only File tokens can follow the action's layout.
+        if tokens == None or any([type(t) == "string" and output_root in t.replace("\\", "/") for t in tokens]):
+            return None
+        configured = location_expansion.generated_value(tokens)
+        if configured == None:
+            continue
+        if configured != expanded[key]:
+            return None
+        locations[key] = tokens
+    return locations
+
+_NATIVE_TOOLS = ["CC", "CXX", "AR", "LD"]
+
+def _cc_tool_path(tool):
+    return cc_common.get_tool_for_action(
+        feature_configuration = tool.feature_configuration,
+        action_name = tool.action_name,
+    )
+
+def _cc_tool(feature_configuration, action_name, output_root, path = None):
+    tool = struct(feature_configuration = feature_configuration, action_name = action_name)
+    if path == None:
+        path = _cc_tool_path(tool)
+
+    # Resolve generated tools with the runner's path mapper. Searching all_files
+    # would flatten the toolchain for every script and miss tools inside trees.
+    if path.startswith(output_root):
+        return _env_path(tool, map_each = _cc_tool_path)
+    return path
+
+def _native_paths_supported(env, native_env, output_root):
+    # Keep configured paths for values the C++ getters cannot re-expand.
+    keys = _NATIVE_TOOLS + ["INCLUDE", "RULES_RUST_JSON_VFS_OVERLAYS"]
+    for key in keys + list(native_env):
+        value = env.get(key)
+        if type(value) == "string" and output_root in value.replace("\\", "/"):
+            return False
+    return True
+
 def _cargo_build_script_impl(ctx):
     """The implementation for the `cargo_build_script` rule.
 
@@ -484,13 +583,14 @@ def _cargo_build_script_impl(ctx):
     script = ctx.executable.script
     script_target = ctx.attr.script[0] if type(ctx.attr.script) == "list" else ctx.attr.script
     toolchain = find_toolchain(ctx)
-    out_dir = ctx.actions.declare_directory(ctx.label.name + ".out_dir")
+    prefix = _build_script_output_prefix(ctx)
+    out_dir = ctx.actions.declare_directory(prefix + ".out_dir")
     env_out = ctx.actions.declare_file(ctx.label.name + ".env")
     dep_env_out = ctx.actions.declare_file(ctx.label.name + ".depenv")
     flags_out = ctx.actions.declare_file(ctx.label.name + ".flags")
     link_flags = ctx.actions.declare_file(ctx.label.name + ".linkflags")
     link_search_paths = ctx.actions.declare_file(ctx.label.name + ".linksearchpaths")  # rustc-link-search, propagated from transitive dependencies
-    cdylib_link_flags = ctx.actions.declare_file(ctx.label.name + ".cdyliblinkflags")  # rustc-cdylib-link-arg, applied to cdylib crates (incl. transitively)
+    cdylib_link_flags = ctx.actions.declare_file(prefix + ".cdyliblinkflags")  # rustc-cdylib-link-arg, applied to cdylib crates (incl. transitively)
     bin_link_flags = ctx.actions.declare_file(ctx.label.name + ".binlinkflags")  # rustc-link-arg-bins, applied to binary crates
     compilation_mode_opt_level = get_compilation_mode_opts(ctx, toolchain).opt_level
 
@@ -514,15 +614,15 @@ def _cargo_build_script_impl(ctx):
     # dependent actions. Instead, an explicit directory should be created
     # until more reliable functionality is implemented in Bazel:
     # https://github.com/bazelbuild/bazel/issues/15486
+    retain_list = ctx.attr._cargo_manifest_dir_filename_suffixes_to_retain[BuildSettingInfo].value
     runfiles_dir, runfiles_inputs, runfiles_args = _create_runfiles_dir(
         ctx = ctx,
         script = script_target,
         data_runfiles = ctx.attr.data_runfiles,
-        retain_list = ctx.attr._cargo_manifest_dir_filename_suffixes_to_retain[BuildSettingInfo].value,
+        retain_list = retain_list,
         workspace_name = workspace_name,
         manifest_rlocation_prefix = _manifest_rlocation_prefix(workspace_name, ctx.label.package),
     )
-    manifest_dir = paths.join(runfiles_dir.path, _CARGO_MANIFEST_DIR)
 
     pkg_name = ctx.attr.pkg_name
     if pkg_name == "":
@@ -547,21 +647,21 @@ def _cargo_build_script_impl(ctx):
         env.update(ctx.configuration.default_shell_env)
 
     if cargo.cargo:
-        env["CARGO"] = "${pwd}/%s" % cargo.cargo.path
+        env["CARGO"] = _env_path(cargo.cargo, "${pwd}/%s")
 
     if toolchain.rust_doc:
-        env["RUSTDOC"] = "${pwd}/%s" % toolchain.rust_doc.path
+        env["RUSTDOC"] = _env_path(toolchain.rust_doc, "${pwd}/%s")
         toolchain_tools.append(depset([toolchain.rust_doc], transitive = [toolchain.rustdoc_runfiles]))
 
     env.update({
         "CARGO_CRATE_NAME": name_to_crate_name(pkg_name),
-        "CARGO_MANIFEST_DIR": manifest_dir,
+        "CARGO_MANIFEST_DIR": _env_path(runfiles_dir, "%s/" + _CARGO_MANIFEST_DIR),
         "CARGO_PKG_NAME": pkg_name,
         "HOST": toolchain.exec_triple.str,
         "NUM_JOBS": "1",
         "OPT_LEVEL": compilation_mode_opt_level,
-        "RUSTC": toolchain.rustc.path,
-        "TARGET": toolchain.target_json.path if toolchain.target_json else toolchain.target_flag_value,
+        "RUSTC": _env_path(toolchain.rustc),
+        "TARGET": _env_path(toolchain.target_json) if toolchain.target_json else toolchain.target_flag_value,
         # OUT_DIR is set by the runner itself, rather than on the action.
     })
 
@@ -594,65 +694,51 @@ def _cargo_build_script_impl(ctx):
 
     # Explicit opt-in: arbitrary YAML is not parsed by the JSON adapter.
     vfs_overlays = {} if _feature_enabled(ctx, "cargo-rebase-json-vfs-overlays") else None
-    linker, _, link_args, linker_env = get_linker_and_args(ctx, "bin", toolchain, cc_toolchain, feature_configuration, None)
-    env.update(**linker_env)
-    env["LD"] = linker
-    env["LDFLAGS"] = " ".join(_pwd_flags(link_args, vfs_overlays, runfiles_dir.path))
+    output_root = ctx.bin_dir.path.partition("/")[0] + "/"
+    config = _native_config(ctx, toolchain, cc_toolchain, feature_configuration)
+    native_env = _native_env(config, vfs_overlays, runfiles_dir.path)
+    env.update(native_env)
 
-    # Defaults for cxx flags.
+    # Only the toolchain can mark generated operands with %{path:...}.
+    # Leave raw user flags and JSON overlay contents on configured paths.
+    if ctx.attr.encode_directive_paths and not vfs_overlays:
+        cpp = ctx.fragments.cpp
+        raw_flags = cpp.copts + cpp.conlyopts + cpp.cxxopts + cpp.linkopts
+        if not any([output_root in f.replace("\\", "/") for f in raw_flags]):
+            for key, value in native_env.items():
+                if output_root in value.replace("\\", "/"):
+                    # Recompute the prefix in Args unless a later override wins.
+                    env[key] = struct(suffix = [])
+
+    if config.link.rust_linker:
+        env["LD"] = _env_path(config.link.rust_linker)
+    else:
+        env["LD"] = _cc_tool(feature_configuration, config.link.action_name, output_root)
     env["ARFLAGS"] = ""
-    env["CFLAGS"] = ""
-    env["CXXFLAGS"] = ""
     if cc_toolchain:
-        # MSVC requires INCLUDE to be set
-        cc_c_args, cc_cxx_args, cc_env = get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration)
-        include = cc_env.get("INCLUDE")
-        if include:
-            if toolchain.exec_triple.str.find("windows") > 0:
-                path_separator = ";"
-            else:
-                path_separator = ":"
-            env["INCLUDE"] = path_separator.join(_pwd_paths(include.split(path_separator)))
-
         toolchain_tools.append(cc_toolchain.all_files)
 
-        env["CC"] = cc_common.get_tool_for_action(
-            feature_configuration = feature_configuration,
-            action_name = ACTION_NAMES.c_compile,
-        )
-        env["CXX"] = cc_common.get_tool_for_action(
-            feature_configuration = feature_configuration,
-            action_name = ACTION_NAMES.cpp_compile,
-        )
-        env["AR"] = cc_common.get_tool_for_action(
+        env["CC"] = _cc_tool(feature_configuration, ACTION_NAMES.c_compile, output_root)
+        env["CXX"] = _cc_tool(feature_configuration, ACTION_NAMES.cpp_compile, output_root)
+        ar = cc_common.get_tool_for_action(
             feature_configuration = feature_configuration,
             action_name = ACTION_NAMES.cpp_link_static_library,
         )
 
-        # Many C/C++ toolchains are missing an action_config for AR because
-        # one was never included in the unix_cc_toolchain_config.
-        if not env["AR"]:
-            env["AR"] = cc_toolchain.ar_executable
-
-        if paths.basename(env["AR"]).find("libtool") != -1:
+        if paths.basename(ar or cc_toolchain.ar_executable).find("libtool") != -1:
             # cc-rs passes cq and s, and llvm-ar enables deterministic archives by default.
             # Empty ARFLAGS provides the rcsD behavior used by @llvm's C++ toolchain
             # without passing a second archive operation to llvm-ar.
-            env["AR"] = ctx.file._llvm_ar.path
+            llvm_ar = ctx.file._llvm_ar
+            env["AR"] = llvm_ar.path if llvm_ar.is_source else _env_path(llvm_ar)
             env["ARFLAGS"] = ""
             toolchain_tools.append(ctx.attr._llvm_ar[DefaultInfo].files)
+        elif ar:
+            env["AR"] = _cc_tool(feature_configuration, ACTION_NAMES.cpp_link_static_library, output_root, ar)
+        else:
+            # Legacy toolchains can supply an archiver without an action config.
+            env["AR"] = cc_toolchain.ar_executable
 
-        # Populate CFLAGS and CXXFLAGS that cc-rs relies on when building from source, in particular
-        # to determine the deployment target when building for apple platforms (`macosx-version-min`
-        # for example, itself derived from the `macos_minimum_os` Bazel argument).
-        if toolchain.target_abi != "msvc":
-            # gcc forwards only the `-fdebug-prefix-map` spelling to a separate
-            # `as`, so without it `.S` sources keep an absolute `DW_AT_comp_dir`.
-            prefix_map_args = ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
-            cc_c_args = cc_c_args + prefix_map_args
-            cc_cxx_args = cc_cxx_args + prefix_map_args
-        env["CFLAGS"] = " ".join(_pwd_flags(cc_c_args, vfs_overlays, runfiles_dir.path))
-        env["CXXFLAGS"] = " ".join(_pwd_flags(cc_cxx_args, vfs_overlays, runfiles_dir.path))
         # It may be tempting to forward ARFLAGS, but cc-rs is opinionated enough
         # that doing so is more likely to hurt than help. If you need to change
         # ARFLAGS, make changes to cc-rs.
@@ -663,14 +749,18 @@ def _cargo_build_script_impl(ctx):
             for source, destination in vfs_overlays.items()
         })
 
-    # Inform build scripts of rustc flags
+    # Bazel formats the sysroot path at execution time. Escape literal percent
+    # signs in user flags so only the sysroot is a format placeholder.
     # https://github.com/rust-lang/cargo/issues/9600
-    env["CARGO_ENCODED_RUSTFLAGS"] = "\\x1f".join([
-        # Allow build scripts to locate the generated sysroot
-        "--sysroot=${{pwd}}/{}".format(toolchain.sysroot),
-        # Keep build scripts from baking the exec root into their output
-        "--remap-path-prefix=${pwd}=.",
-    ] + ctx.attr.rustc_flags)
+    env["CARGO_ENCODED_RUSTFLAGS"] = _env_path(
+        toolchain.sysroot_anchor,
+        "\\x1f".join([
+            "--sysroot=${pwd}/%s",
+            # Keep build scripts from baking the exec root into their output.
+            "--remap-path-prefix=${pwd}=.",
+        ] + [flag.replace("%", "%%") for flag in ctx.attr.rustc_flags]),
+        map_each = _get_dirname,
+    )
 
     for f in ctx.attr.crate_features:
         env["CARGO_FEATURE_" + f.upper().replace("-", "_")] = "1"
@@ -681,6 +771,7 @@ def _cargo_build_script_impl(ctx):
 
     # Add environment variables from the Rust toolchain.
     env.update(toolchain.env)
+    native_safe = _native_paths_supported(env, native_env, output_root)
 
     known_variables = {}
 
@@ -705,18 +796,15 @@ def _cargo_build_script_impl(ctx):
         if str(t.label) in data_labels:
             fail("Tool {} also appears in data. tools and data must not overlap.".format(t.label))
 
+    env_locations = {}
     if ctx.attr.build_script_env:
         _fail_on_rlocationpath_env(ctx.attr.build_script_env)
-        _merge_env_dict(env, expand_dict_value_locations(
-            ctx,
-            ctx.attr.build_script_env,
-            deduplicate(
-                ctx.attr.data +
-                getattr(ctx.attr, "compile_data", []) +
-                ctx.attr.tools,
-            ),
-            known_variables,
-        ))
+        data = deduplicate(ctx.attr.data + getattr(ctx.attr, "compile_data", []) + ctx.attr.tools)
+        expanded = expand_dict_value_locations(ctx, ctx.attr.build_script_env, data, known_variables)
+        env_locations = _build_script_env_locations(ctx, data, known_variables, expanded, toolchain, cargo, output_root)
+        if env_locations:
+            expanded.update(env_locations)
+        _merge_env_dict(env, expanded)
 
     tools = depset(
         direct = [
@@ -740,17 +828,26 @@ def _cargo_build_script_impl(ctx):
             map_each = _get_dirname,
             format_each = "--target_rustc_flag=--sysroot=%s",
         )
-    args.add_all(collect_cfg_query_rustc_flags(ctx, toolchain), format_each = "--target_rustc_flag=%s")
+    query_flags = collect_cfg_query_rustc_flags(ctx, toolchain)
+    args.add_all(query_flags, format_each = "--target_rustc_flag=%s")
     args.add(script, format = "--script=%s")
     args.add(links, format = "--links=%s")
     args.add_all([out_dir], format_each = "--out_dir=%s", expand_directories = False)
     args.add(env_out, format = "--env_out=%s")
     args.add(flags_out, format = "--flags_out=%s")
     args.add(link_flags, format = "--link_flags=%s")
-    args.add(link_search_paths, format = "--link_search_paths=%s")
+
+    # Replace a required output argument so an older runner cannot silently
+    # ignore the check while we omit both files from BuildInfo.
+    allow_transitive_path_mapping = ctx.attr.allow_transitive_path_mapping
+    args.add(
+        link_search_paths,
+        format = "--assert_no_transitive_link_flags=%s" if allow_transitive_path_mapping else "--link_search_paths=%s",
+    )
     args.add(cdylib_link_flags, format = "--cdylib_link_flags=%s")
     args.add(bin_link_flags, format = "--bin_link_flags=%s")
     args.add(dep_env_out, format = "--dep_env_out=%s")
+
     if ctx.attr.allow_build_script_to_detect_nonhermetic_paths:
         args.add("--allow_build_script_to_detect_nonhermetic_paths")
     output_groups = {
@@ -772,13 +869,78 @@ def _cargo_build_script_impl(ctx):
     build_script_inputs.extend(ctx.files.build_script_env_files)
     args.add_all(ctx.files.build_script_env_files, format_each = "--input_dep_env_path=%s")
 
+    build_script_data = depset(transitive = script_data)
+    data_roots = []
+
+    # The runner can retain files from data trees and tool runfiles whose
+    # children are unknown at analysis time. Bind the manifest directory
+    # itself without expanding either set or adding compiler inputs.
+    if ctx.attr.encode_directive_paths and retain_list:
+        data_roots.append(runfiles_dir)
+
+    # A configured runner can still emit portable paths. An explicit opt-out
+    # also covers paths hidden in encoded DEP_* values, so propagate it to readers.
+    directive_paths_are_portable = (
+        ctx.attr.encode_directive_paths and
+        env_locations != None and
+        "no-rust-path-mapping" not in ctx.attr.tags
+    )
+    data_supports_path_mapping = True
+    has_generated_files = False
+    if ctx.attr.encode_directive_paths and build_script_data:
+        # An individual generated file exposed by a location or DEP_* may
+        # escape through rustc-env or the search path of its parent. Keep
+        # these scripts configured. Indexing every file would grow downstream
+        # arguments even for scalar metadata. Prefer OUT_DIR or a tree in data.
+        exposed = {t: None for tokens in (env_locations or {}).values() for t in tokens if type(t) == "File"}
+        for f in build_script_data.to_list():
+            if f.is_source:
+                continue
+            if f.is_directory:
+                data_roots.append(f)
+            else:
+                has_generated_files = True
+                if f in exposed:
+                    directive_paths_are_portable = False
+
+    # A script can forward a path from DEP_* without ever opening it. Keep
+    # its identity with the output records, without adding it to data.
+    roots = {f: None for f in data_roots}
+    file_roots = {}
     for dep in ctx.attr.link_deps:
         if rust_common.dep_info in dep and dep[rust_common.dep_info].dep_env:
             dep_env_file = dep[rust_common.dep_info].dep_env
             args.add(dep_env_file, format = "--input_dep_env_path=%s")
             build_script_inputs.append(dep_env_file)
+
+            # Match the exact File, including its configuration. Keep each
+            # directory with the file it belongs to in link_deps order.
+            owners = {}
             for dep_build_info in dep[rust_common.dep_info].transitive_build_infos.to_list():
-                build_script_inputs.append(dep_build_info.out_dir)
+                if dep_build_info.out_dir:
+                    build_script_inputs.append(dep_build_info.out_dir)
+                if getattr(dep_build_info, "dep_env", None) != dep_env_file:
+                    continue
+
+                # DEP_* can become a link search path without the forwarding
+                # script having the corresponding file in its own data.
+                if not getattr(dep_build_info, "directive_paths_are_portable", False):
+                    directive_paths_are_portable = False
+                if dep_build_info.out_dir:
+                    owners[dep_build_info.out_dir] = None
+
+                # The producer may export an individual file also present in
+                # this script's data. Do not flatten its runfiles to check.
+                if has_generated_files and getattr(dep_build_info, "build_script_data", None):
+                    data_supports_path_mapping = False
+                incoming = getattr(dep_build_info, "directive_path_roots", ())
+                if incoming:
+                    file_roots[(dep_env_file, incoming)] = None
+                    for f in incoming:
+                        roots[f] = None
+            if ctx.attr.encode_directive_paths:
+                roots.update(owners)
+            args.add_all(owners.keys(), format_each = "--input_dep_env_out_dir=%s", expand_directories = False)
 
     for dep_build_info in script_target[DepInfo].transitive_build_infos.to_list():
         build_script_inputs.append(dep_build_info.out_dir)
@@ -803,28 +965,94 @@ def _cargo_build_script_impl(ctx):
     if not emit_warnings:
         env["RULES_RUST_SUPPRESS_BUILD_SCRIPT_WARNINGS"] = "1"
 
+    inputs = depset(build_script_inputs, transitive = [runfiles_inputs])
+    outputs = [
+        out_dir,
+        env_out,
+        flags_out,
+        link_flags,
+        link_search_paths,
+        cdylib_link_flags,
+        bin_link_flags,
+        dep_env_out,
+        runfiles_dir,
+    ] + extra_output
+    directive_path_roots = ()
+    if roots:
+        # Use the same ID for decoding and re-encoding a directory, even if
+        # the script sees its configured path because the input is absent.
+        ordered = tuple(sorted(roots, key = lambda f: (f.short_path, f.path)))
+        slots = {}
+        for i, f in enumerate(ordered):
+            # Two configurations of a tree can map to one path even when
+            # their contents match. The writer must still select the right slot.
+            if i and f.short_path == ordered[i - 1].short_path:
+                data_supports_path_mapping = False
+            slots[f] = str(i)
+        for dep_env_file, incoming in file_roots:
+            args.add("--cargo-file-roots", dep_env_file)
+            args.add(",".join([slots[f] for f in incoming]))
+
+        # Decode incoming references regardless of this configuration.
+        # Under strip, encode our outputs even if this action falls back.
+        if ctx.attr.encode_directive_paths:
+            directive_path_roots = ordered
+            args.add("--encode_directive_paths")
+        bind_cargo_roots(
+            args,
+            slots,
+            build_script_inputs + data_roots,
+            depset([script], transitive = [inputs, tools]),
+            outputs,
+        )
+
+    # Toolchain and build_script_env overrides have already replaced defaults.
+    # A user flag suffix can itself contain generated locations.
+    action_env = {}
+    native_suffixes = {}
+    for key, value in env.items():
+        if type(value) == "string":
+            action_env[key] = value
+        elif type(value) == "list":
+            args.add_joined(["--env=" + key + "="] + value, join_with = "", expand_directories = False)
+        elif hasattr(value, "suffix"):
+            native_suffixes[key] = value.suffix
+        else:
+            args.add_all(
+                [value.source],
+                map_each = value.map_each,
+                format_each = "--env=" + key + "=" + value.format,
+                expand_directories = False,
+            )
+
+    if native_suffixes:
+        args.add_all([struct(config = config, suffixes = native_suffixes)], map_each = _native_assignments)
+
+    # A DEP_* value can pass through several scripts before one opens
+    # the file. Each runner needs the same guarantee as its consumers.
+    supports_path_mapping = (
+        directive_paths_are_portable and
+        data_supports_path_mapping and
+        native_safe and
+        not has_generated_rustc_flags(query_flags, toolchain)
+    )
+    if supports_path_mapping:
+        # Mapping can reorder the sources of a manifest entry. Only the
+        # runner sees every destination after tree artifacts are expanded.
+        args.add("--require_unique_manifest_paths")
     ctx.actions.run(
         executable = ctx.executable._cargo_build_script_runner,
         arguments = [args, runfiles_args],
-        outputs = [
-            out_dir,
-            env_out,
-            flags_out,
-            link_flags,
-            link_search_paths,
-            cdylib_link_flags,
-            bin_link_flags,
-            dep_env_out,
-            runfiles_dir,
-        ] + extra_output,
+        outputs = outputs,
         tools = [
             script_target[DefaultInfo].files_to_run,
             tools,
         ],
-        inputs = depset(build_script_inputs, transitive = [runfiles_inputs]),
+        inputs = inputs,
         mnemonic = "CargoBuildScriptRun",
+        execution_requirements = {"supports-path-mapping": ""} if supports_path_mapping else {},
         progress_message = "Running Cargo build script %{label}",
-        env = env,
+        env = action_env,
         toolchain = None,
         use_default_shell_env = use_default_shell_env,
     )
@@ -840,10 +1068,12 @@ def _cargo_build_script_impl(ctx):
             dep_env = dep_env_out,
             flags = flags_out,
             linker_flags = link_flags,
-            link_search_paths = link_search_paths,
+            link_search_paths = None if allow_transitive_path_mapping else link_search_paths,
             bin_link_flags = bin_link_flags,
-            cdylib_link_flags = cdylib_link_flags,
-            build_script_data = depset(transitive = script_data),
+            cdylib_link_flags = None if allow_transitive_path_mapping else cdylib_link_flags,
+            build_script_data = build_script_data,
+            directive_path_roots = directive_path_roots,
+            directive_paths_are_portable = directive_paths_are_portable,
             compile_data = depset([runfiles_dir] + extra_output),
         ),
         OutputGroupInfo(
@@ -882,6 +1112,14 @@ cargo_build_script = rule(
         "allow_build_script_to_detect_nonhermetic_paths": attr.bool(
             default = False,
             doc = "Allow build scripts to emit absolute host-system paths in rustc-link-search, rustc-env, or metadata directives.",
+        ),
+        "allow_transitive_path_mapping": attr.bool(
+            default = False,
+            doc = dedent("""\
+                Promise that downstream crates can safely read outputs in a different path
+                layout, including during macro expansion. The runner rejects exported link
+                searches and cdylib link arguments. Direct metadata keeps its usual checks.
+            """),
         ),
         "build_script_env": attr.string_dict(
             doc = "Environment variables for build scripts.",
@@ -927,6 +1165,9 @@ cargo_build_script = rule(
                 this attribute for every target.
             """),
             default = True,
+        ),
+        "encode_directive_paths": attr.bool(
+            doc = "Encode generated directory references in Cargo link searches, rustc-env and dependency metadata.",
         ),
         "link_deps": attr.label_list(
             doc = dedent("""\
@@ -1049,7 +1290,12 @@ def _merge_env_dict(prefix_dict, suffix_dict):
     """Merges suffix_dict into prefix_dict, appending rather than replacing certain env vars."""
     for key in ["CFLAGS", "CXXFLAGS", "LDFLAGS"]:
         if key in prefix_dict and key in suffix_dict and prefix_dict[key]:
-            prefix_dict[key] += " " + suffix_dict.pop(key)
+            suffix = suffix_dict.pop(key)
+            if type(prefix_dict[key]) == "string":
+                prefix = prefix_dict[key] + " "
+                prefix_dict[key] = [prefix] + suffix if type(suffix) == "list" else prefix + suffix
+            else:
+                prefix_dict[key] = struct(suffix = [" "] + (suffix if type(suffix) == "list" else [suffix]))
     prefix_dict.update(suffix_dict)
 
 def _fail_on_rlocationpath_env(env):

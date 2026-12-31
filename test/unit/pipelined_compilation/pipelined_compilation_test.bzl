@@ -5,7 +5,7 @@ load("//rust:defs.bzl", "rust_binary", "rust_common", "rust_library", "rust_proc
 
 # buildifier: disable=bzl-visibility
 load("//rust/private:rust.bzl", "rust_library_without_process_wrapper")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "assert_argv_contains_prefix_not", "assert_env_value")
 load(":wrap.bzl", "wrap")
 
 ENABLE_PIPELINING = {
@@ -41,6 +41,17 @@ def _second_lib_test_impl(ctx):
 
     # RustcMetadata must use -Zno-codegen to produce a hollow rlib
     assert_argv_contains(env, metadata_action, "-Zno-codegen")
+
+    # Only the full compile owns the profile directory. Both paths must
+    # use the same output layout, including under path mapping.
+    profile = tut[OutputGroupInfo].self_profile.to_list()[0]
+    asserts.true(env, profile in rlib_action.outputs.to_list())
+    out_dir = "bazel-out/cfg/bin/" + tut.label.package
+    assert_argv_contains(env, rlib_action, "--out-dir=" + out_dir)
+    assert_argv_contains(env, metadata_action, "--out-dir=" + out_dir)
+    assert_argv_contains(env, rlib_action, "-Zself-profile=" + out_dir + "/" + profile.basename)
+    assert_argv_contains(env, rlib_action, "-Zself-profile-events=all")
+    assert_argv_contains_prefix_not(env, metadata_action, "-Zself-profile")
 
     # The metadata action outputs a hollow .rlib (_meta.rlib), the full action a normal .rlib
     path = rlib_action.outputs.to_list()[0].path
@@ -94,7 +105,90 @@ def _bin_test_impl(ctx):
     return analysistest.end(env)
 
 bin_test = analysistest.make(_bin_test_impl, config_settings = ENABLE_PIPELINING)
-second_lib_test = analysistest.make(_second_lib_test_impl, config_settings = ENABLE_PIPELINING)
+second_lib_test = analysistest.make(
+    _second_lib_test_impl,
+    config_settings = ENABLE_PIPELINING | {
+        "//command_line_option:experimental_output_paths": "strip",
+        str(Label("//rust/settings:extra_rustc_flags")): ["--remap-path-prefix=bazel-out/cfg/bin=src"],
+        str(Label("//rust/settings:zself_profile_events")): ["//test/unit/pipelined_compilation:second@all"],
+    },
+)
+
+def _make_path_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    out_dir = "bazel-out/cfg/bin/" + target.label.package if ctx.attr.mapped else target[rust_common.crate_info].output.dirname
+    for mnemonic in ("Rustc", "RustcMetadata"):
+        action = [a for a in target.actions if a.mnemonic == mnemonic][0]
+        assert_argv_contains(env, action, "--out-dir=" + out_dir)
+    return analysistest.end(env)
+
+make_path_test = analysistest.make(
+    _make_path_test_impl,
+    attrs = {"mapped": attr.bool()},
+    config_settings = ENABLE_PIPELINING | {"//command_line_option:experimental_output_paths": "strip"},
+)
+
+def _make_path_tests():
+    tests = []
+    for name, env, flags in [
+        ("make_env", {"TOOL": "$${pwd}/$(RUSTC)"}, []),
+        ("make_flag", {}, ['--cfg=tool="$(RUSTC)"']),
+        ("mixed_env", {"TOOL": "$(location first.rs):$(RUSTC)"}, []),
+        ("mixed_flag", {}, ['--cfg=tool="$(RUSTC):$(location first.rs)"']),
+        # REPOSITORY_NAME is set after rustc_env. The Make expansion loses.
+        (
+            "overridden",
+            {"REPOSITORY_NAME": "$(RUSTC)", "LITERAL": "bazel-out/ordinary"},
+            ["--remap-path-prefix=bazel-out/cfg/bin=src", '--cfg=plain="bazel-out/example"'],
+        ),
+    ]:
+        rust_library(
+            name = name,
+            srcs = ["first.rs"],
+            edition = "2021",
+            rustc_env = env,
+            rustc_flags = flags,
+        )
+        make_path_test(
+            name = name + "_test",
+            target_under_test = name,
+            mapped = name == "overridden",
+            target_compatible_with = _NO_WINDOWS,
+        )
+        tests.append(name + "_test")
+    return tests
+
+def _enable_pipelining_impl(_settings, _attr):
+    return ENABLE_PIPELINING
+
+_enable_pipelining = transition(
+    implementation = _enable_pipelining_impl,
+    inputs = [],
+    outputs = ENABLE_PIPELINING.keys(),
+)
+
+# Run the same graph as the analysis tests. The binary must link the full
+# first crate even though second compiled against its hollow rlib.
+def _pipelined_binary_test_impl(ctx):
+    executable = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = executable, target_file = ctx.executable.binary, is_executable = True)
+    return [DefaultInfo(
+        executable = executable,
+        runfiles = ctx.attr.binary[DefaultInfo].default_runfiles,
+    )]
+
+_pipelined_binary_test = rule(
+    implementation = _pipelined_binary_test_impl,
+    attrs = {
+        "binary": attr.label(executable = True, cfg = "target", mandatory = True),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+    cfg = _enable_pipelining,
+    test = True,
+)
 
 _GUARDRAIL_ATTRS = {
     "expect_injected_allow_features": attr.bool(default = False),
@@ -172,6 +266,7 @@ def _pipelined_compilation_test():
         name = "second",
         edition = "2021",
         srcs = ["second.rs"],
+        zself_profile_events = "//rust/settings:zself_profile_events",
         deps = [":first"],
         proc_macro_deps = [":my_macro"],
     )
@@ -192,6 +287,11 @@ def _pipelined_compilation_test():
     bin_test(
         name = "bin_test",
         target_under_test = ":bin",
+        target_compatible_with = _NO_WINDOWS,
+    )
+    _pipelined_binary_test(
+        name = "pipelined_binary_test",
+        binary = "bin",
         target_compatible_with = _NO_WINDOWS,
     )
 
@@ -269,6 +369,7 @@ def _pipelined_compilation_test():
     return [
         ":second_lib_test",
         ":bin_test",
+        ":pipelined_binary_test",
         ":guardrail_baseline_test",
         ":guardrail_user_env_optout_test",
         ":guardrail_user_flag_optout_test",
@@ -480,6 +581,7 @@ def pipelined_compilation_test_suite(name):
     """
     tests = []
     tests.extend(_pipelined_compilation_test())
+    tests.extend(_make_path_tests())
     tests.extend(_disable_pipelining_test())
     tests.extend(_without_disable_pipelining_attr_test())
     tests.extend(_custom_rule_test(generate_metadata = True, suffix = "_with_metadata"))

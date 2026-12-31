@@ -3,7 +3,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//cargo:defs.bzl", "cargo_build_script", "cargo_dep_env")
 load("//rust:defs.bzl", "rust_library", "rust_library_group", "rust_test")
-load(":dep_env.bzl", "create_dep_dir")
+load(":dep_env.bzl", "configured_metadata_test", "create_dep_dir")
 
 cc_library(
     name = "ignored",
@@ -23,11 +23,14 @@ cargo_build_script(
     edition = "2018",
     link_deps = [":set_a"],
     links = "Y",
+    tags = ["no-rust-path-mapping"],
 )
 
 cargo_build_script(
     name = "set_out_dir_build",
     srcs = ["set_out_dir.rs"],
+    build_script_env = {"HEADERS": "$(execpath :dep_dir)"},
+    data = [":dep_dir"],
     edition = "2018",
     links = "Z",
 )
@@ -88,6 +91,12 @@ cargo_build_script(
     deps = [":set_a"],
 )
 
+# Only the producer is tagged. Its reader may forward the same opaque path.
+configured_metadata_test(
+    name = "read_configured_metadata_test",
+    target_under_test = "read_c",
+)
+
 cargo_build_script(
     name = "read_c_group",
     srcs = ["read_c.rs"],
@@ -106,6 +115,7 @@ cargo_build_script(
 cargo_build_script(
     name = "read_out_dir",
     srcs = ["read_out_dir.rs"],
+    data = [":dep_dir"],
     edition = "2018",
     link_deps = [":set_out_dir"],
 )
@@ -138,11 +148,16 @@ rust_test(
     deps = [":read_dep_dir"],
 )
 
+# The script forwards a header from set_out_dir's OUT_DIR, which the
+# compiler sees through that library.
 rust_test(
     name = "build_read_out_dir",
     srcs = ["read_out_dir.rs"],
     edition = "2018",
-    deps = [":read_out_dir"],
+    deps = [
+        ":read_out_dir",
+        ":set_out_dir",
+    ],
 )
 
 create_dep_dir(
@@ -153,12 +168,4 @@ cargo_dep_env(
     name = "set_dep_dir",
     src = "set_dep_dir.env",
     out_dir = "dep_dir",
-)
-
-genrule(
-    name = "gen_set_dep_dir",
-    srcs = ["dep_dir"],
-    outs = ["set_dep_dir.env"],
-    cmd = "echo DEP_DIR=\\$${pwd}/$(execpath dep_dir) > $@",
-    cmd_bat = "echo DEP_DIR=$${pwd}/$(execpath dep_dir) > $@",
 )

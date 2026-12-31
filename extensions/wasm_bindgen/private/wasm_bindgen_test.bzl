@@ -76,7 +76,7 @@ def _rust_wasm_bindgen_test_binary_impl(ctx):
     else:
         fail("Unable to locate CrateInfo for target: {}".format(ctx.attr.wasm))
 
-    output_hash = determine_output_hash(crate.root, ctx.label)
+    output_hash = determine_output_hash(crate.root, ctx.label, ctx.attr)
     output = ctx.actions.declare_file(
         ctx.label.name + toolchain.binary_ext,
     )
