@@ -377,6 +377,29 @@ def derive_sysroot(*, ctx, name, base_path, base_files, bins):
         mirrored = mirrored,
     )
 
+def derived_tool_runfiles(target, sysroot):
+    """The default runfiles of a companion's tool, less the files its derived sysroot already lays out.
+
+    A tool such as a `clippy-driver` filegroup may carry the distribution's
+    `rustc_lib` as `data`. The derived sysroot already mirrors those libraries
+    at the same relative paths, so listing the originals too would stage
+    `librustc_driver` and `libLLVM` twice in every action running the tool.
+
+    Args:
+        target (Target): The tool, or `None`.
+        sysroot (struct): The result of `derive_sysroot` for the companion.
+
+    Returns:
+        depset[File]: The runfiles the sysroot does not already provide.
+    """
+    if not target:
+        return depset()
+    return depset([
+        file
+        for file in target[DefaultInfo].default_runfiles.files.to_list()
+        if distribution_relative_path(file, target) not in sysroot.mirrored
+    ])
+
 def expand_toolchain_flags(*, ctx, attr_name, rust_toolchain, make_variables):
     """Expand Make variables in a companion toolchain's flag attribute.
 
