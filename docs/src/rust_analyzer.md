@@ -103,6 +103,22 @@ The `vscode` subcommand adds:
 
 ## Troubleshooting
 
+### Generated inputs
+
+If the editor cannot find a generated file, check whether the project
+discovery build requests it. For example, a project generator can embed
+its toolchain JSON with `include_str!(env!("RUST_ANALYZER_TOOLCHAIN_JSON"))`.
+Pass the JSON through [`compile_data` and `rustc_env`](./path_mapping.md#pass-files-by-label)
+so the compiler opens the right file with path mapping.
+
+The supplied discovery tool requests the `rust_generated_srcs` output
+group. If you run the aspect yourself, request that group alongside
+the crate specs. If your own rule forwards project information, keep
+the corresponding generated files reachable, including those from
+`compile_data`. Explicitly request a generated JSON target if it is
+outside those groups. `--remote_download_all` can fetch outputs only
+after Bazel has been asked to build them.
+
 ### Symbols / deps look wrong
 
 Restart rust-analyzer (or save a `BUILD` file). If that doesn't fix

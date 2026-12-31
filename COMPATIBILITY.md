@@ -40,100 +40,11 @@ time for migration is reduced to 2 weeks.
 `rules_rust` support the current Bazel LTS at the time of a `rules_rust`
 release.
 
-For stamped builds with `--experimental_output_paths=strip`, use Bazel 9.4.0
-or a build with the [workspace status fix](https://github.com/bazelbuild/bazel/pull/33156)
-backported, such as patched 9.3.3. Otherwise Bazel can mistake the status
-filename for a configuration directory and fail to stage the action inputs.
-
-For mapped native links, even without stamping, toolchains that supply
-generated paths through `cc_common` need the
-[tool, argument and environment fixes](https://github.com/bazelbuild/bazel/pull/30789)
-or equivalent Bazel behavior. Otherwise the linker can search
-`-Lbazel-out/<config>/bin/...` while its inputs are under `bazel-out/cfg/bin`.
-Bazel 9.4.0 includes the status fix but still needs these C++ changes.
-Toolchain authors must mark generated path operands in feature flags and
-environment variables with `%{path:...}`. Starting with `rules_cc` 0.2.19,
-`cc_args(format = ...)` marks file and directory operands automatically
-on Bazel versions that support path markers.
-
-With `--experimental_output_paths=strip`, Bazel can map paths when compiling
-Rust libraries and test binaries. Libraries with generated or staged crate
-roots keep distinct crate identities across configurations, which can
-limit cache reuse.
-
-In `rustc_flags`, Bazel can map declared inputs referenced by
-`$(execpath :target)`, `$(location :target)` and their plural forms.
-For example, `@$(execpath :flags)` maps the path to a generated response
-file. Bazel does not rewrite paths inside that file. If a response file
-contains a configured path such as `@bazel-out/<config>/bin/inner.args`,
-pass `@$(execpath :inner)` directly in `rustc_flags` instead.
-
-In `rustc_env`, use the same location expressions to reference declared
-inputs. For eligible compilations, the compiler wrapper receives values
-containing generated paths through its existing `--env-file` argument,
-even when mapping is off. Custom launchers that inspect their own
-environment must account for these values arriving in the file.
-`CrateInfo.rustc_env` keeps the configured strings.
-
-For `rust_test(crate = ...)`, inherited `rustc_env` locations have already
-been expanded by the original crate. A configured path in an inherited
-value keeps the test compilation configured. The test can supply its own
-location in `rustc_env` using an input it already has. Tests also respect
-the wrapped crate's `no-rust-path-mapping` opt-out. A tagged linked library
-or a custom forwarder missing `DepInfo.requires_configured_runtime` can
-keep the test configured too. Test execution is unchanged.
-
-Compiler actions keep their configured paths and original environment
-in the following cases.
-
-- A flag or environment location cannot be matched to a declared file.
-- A Cargo build script or custom `BuildInfo` producer supplies a file without a
-  [path portability guarantee](docs/src/cargo.md#passing-paths-between-build-scripts).
-  User `rustc_env_files` must work in either layout and do not trigger this fallback.
-- With stamping enabled, a generated path shares a variable with a
-  possible stable stamp such as `{BUILD_EMBED_LABEL}` or `{STABLE_VERSION}`.
-  This applies even if the status key is absent. Use separate variables
-  for paths and stable stamps to keep mapping available.
-- A variable containing a generated path has a newline in its name or
-  value, or its value ends in a carriage return or backslash. The
-  wrapper's line-based file format cannot preserve these values.
-
-With pipelining enabled, an input can collide with only one of the library's
-two outputs after path mapping. Bazel may then map only one compilation,
-giving rustc different paths for the same generated or staged source. If
-this causes `E0460` (for example, "found possibly newer version of crate
-`leaf` which `middle` depends on"), set `disable_pipelining = True` on
-the `rust_library` for `leaf`. Its dependents will use the full library
-for both compilation and linking.
-
-If Prost generates `leaf`, set `tags = ["no-rust-path-mapping"]` on the
-`proto_library` that owns its source. The aspect reads tags there, so
-tagging `rust_prost_library` has no effect.
-
-With `--experimental_output_paths=strip`, protobuf decides whether to map
-Prost generation. Protobuf 38.0-rc1 supports mapping this action. Older
-versions such as 37.1 keep configured paths. Rust compilation can still
-use mapped paths without a protobuf upgrade.
-
-Prost generation now uses protobuf's standard `GenProto` mnemonic.
-This replaces `ProstGenProto` even with mapping off.
-Check strategies, execution modifiers and dashboards that match either
-name, since `GenProto` covers other languages too. To find just the Prost
-action, use `bazel aquery 'outputs(".*[.]prost_package_info$", deps(//pkg:my_rust_proto))'`.
-
-If you supply `rules_rust` as a separate module, point `rules_rs` at it
-so the Prost aspect and its wrapper come from the same repository.
-Older wrappers cannot read `--dep_package_info` even with mapping off.
-The default `use_repo` setup needs no changes.
-
-```bzl
-rules_rust_ext = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
-override_repo(rules_rust_ext, rules_rust = "rules_rust")
-```
-
-Path mapping does not support `$(BINDIR)` or `$(GENDIR)` in `rustc_flags` or
-`rustc_env`. Use `$(execpath :target)` or `$(location :target)` to refer to
-a declared input.
+[Path mapping](docs/src/path_mapping.md#requirements) has additional
+requirements on Bazel 9. Stamping needs the workspace status fix included
+in 9.4.0. Generated native toolchain paths can still require a patched
+Bazel on 9.4.0. See the [migration checklist](#upgrading-rust-rules-with-path-mapping)
+even if you leave mapping off.
 
 Support for the current Bazel rolling release is on the best effort basis. If
 the CI build of `rules_rust` against the current Bazel rolling release is green,
@@ -158,6 +69,59 @@ support for the older LTS version for at least 3 months unless Bazel doesn't all
 Platforms subject to backwards compatibility policy are
 `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin` (platforms supported by `rules_rust`).
 Process for moving a best effort platform to a supported platform is consensus-based.
+
+## Upgrading Rust rules with path mapping
+
+Projects using the supplied tools and ordinary Rust targets can keep
+their BUILD files. If you already set `--experimental_output_paths=strip`
+for another language, read both lists before upgrading.
+
+### Even with mapping off
+
+- **Custom toolchains and launchers.** The `rust_toolchain` attribute
+  `process_wrapper` still takes a label. Its resolved value is now
+  `DefaultInfo.files_to_run`. Use `.executable` where you need a `File`.
+  Forward the arguments to the matching tools. A generated `rustc_env`
+  location can arrive via `--env-file` instead of the launcher's own
+  environment. See the [wrapper and runner interfaces](docs/src/rust_toolchains.md#replacement-wrappers-and-runners).
+- **Custom Cargo producers and readers.** Keep each generated file with
+  its owner. Replace the old `${bazel-out/…}` flag substitution with
+  `${out_dir}` and supply `BuildInfo.out_dir`. A leading
+  `${pwd}/${out_dir}` in owned dependency metadata refers to the producer.
+  [Forwarding the original provider](docs/src/cargo.md#custom-buildinfo-producers)
+  avoids reconstructing these associations.
+- **Prost.** Match the aspect and wrapper. Older wrappers cannot read
+  `--dep_package_info`. See the [repository override](docs/src/path_mapping.md#using-both-rulesets)
+  if you pin `rules_rust` separately from `rules_rs`. Update strategies,
+  execution modifiers and dashboards matching `ProstGenProto`. Protobuf's
+  `GenProto` also covers other languages. To isolate Prost, use
+  `bazel aquery 'outputs(".*[.]prost_package_info$", deps(//pkg:my_rust_proto))'`.
+
+### When enabling or already using stripping
+
+- Check [Bazel and module requirements](docs/src/path_mapping.md#requirements).
+  Review [native archive searches](docs/src/rust.md#native-library-searches-with-path-mapping)
+  and [generated source](docs/src/path_mapping.md#generated-source).
+  Both can select a different file without a build error.
+- Move configured filenames out of env files and opaque flags. Pass
+  [declared inputs by label](docs/src/path_mapping.md#pass-files-by-label).
+  Keep [Cargo output files](docs/src/cargo.md#custom-buildinfo-producers)
+  with their ordered directory tables. Use the supplied files instead of
+  inferring sibling paths.
+- Forward the [procedural macro requirements](docs/src/rust.md#procedural-macros-that-embed-generated-paths)
+  in custom `DepInfo` producers. Check [where to opt out](docs/src/path_mapping.md#when-to-opt-out)
+  when a file must keep its configured path.
+
+### Optional settings
+
+Neither setting below is needed to enable mapping. Both have consequences
+even with stripping off.
+
+- A positive [`generated_crate_variant`](docs/src/path_mapping.md#generated-crate-identity)
+  changes generated crate identity. Rebuild consumers together with producers.
+- [`allow_transitive_path_mapping`](docs/src/cargo.md#downstream-crates)
+  on a build script rejects exported library searches and cdylib arguments.
+  Audit the script in every configuration in which the attribute is true.
 
 ## What are the stable APIs of `rules_rust`?
 

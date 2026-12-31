@@ -4,6 +4,7 @@
 
 ---
 
+- [Path mapping](./path_mapping.md)
 - [Rules](./rules.md)
     - [rust](./rust.md)
         - [rust_binary](./rust_binary.md)

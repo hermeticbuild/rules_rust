@@ -12,11 +12,15 @@ The fastest way to try this in an empty project is to click the green "Use this 
 
 ### Path mapping
 
-When two configurations differ only in their output directories, Bazel can
-reuse the same Rust compilation and Cargo build-script results. Enable path
-mapping with `--experimental_output_paths=strip`. Check the
-[Bazel and toolchain requirements](COMPATIBILITY.md#what-bazel-versions-are-supported)
-before enabling it for stamped builds or native links.
+With `--experimental_output_paths=strip`, Bazel can reuse Rust compilations,
+Cargo build scripts and generated code across configurations that differ
+only in output paths. If your project already uses this flag, the change
+applies to eligible Rust actions on upgrade.
+
+See the [path mapping guide](docs/src/path_mapping.md) for Bazel 9
+prerequisites, a first build and cases where stripping can select the
+wrong file. Check the [migration checklist](COMPATIBILITY.md#upgrading-rust-rules-with-path-mapping)
+if you provide custom tools or rules, even with stripping off.
 
 ### LLVM profile-guided optimization
 
@@ -48,6 +52,6 @@ additional places where community members gather to discuss `rules_rust`.
 
 ## Documentation
 
-<!-- TODO: Render generated docs on the github pages site again, https://bazelbuild.github.io/rules_rust/ -->
-
-Please refer to [the full documentation](https://bazelbuild.github.io/rules_rust).
+Use the [documentation in this checkout](docs/README.md) for changes specific
+to this revision. The [upstream book](https://bazelbuild.github.io/rules_rust)
+may describe a different release.

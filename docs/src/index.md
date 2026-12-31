@@ -65,9 +65,14 @@ The file's `channel` stands in for the version of the same channel in `versions`
 
 A channel naming no exact release (`stable`, `beta`, `nightly` or `1.85`) is resolved the way rustup resolves it, from the channel manifest, and the release found is recorded as a `channels` fact in `MODULE.bazel.lock` so later evaluations reuse it. Removing that entry from the lockfile moves to the current release of the channel, as `rustup update` would.
 
-## Supported bazel versions
+## Supported Bazel versions
 
 The oldest version of Bazel the `main` branch is tested against is `7.4.1`. Previous versions may still be functional in certain environments, but this is the minimum version we strive to fully support.
+
+Some features need a newer Bazel. To share work across configurations with
+`--experimental_output_paths=strip`, see [Path mapping](./path_mapping.md)
+for the Bazel 9 requirements and toolchain changes. Check that the release
+you selected includes this support before enabling it.
 
 We test these rules against the latest rolling releases of Bazel, and aim for compatibility with them, but prioritise stable releases over rolling releases where necessary.
 
