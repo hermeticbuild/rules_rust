@@ -1,6 +1,6 @@
-//! Resolve stable workspace stamps without making rustc depend on the stable status file.
+//! Resolve stable stamps and select the volatile keys needed by rustc.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tinyjson::JsonValue;
 
 pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> {
@@ -25,6 +25,8 @@ pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> 
             _ => return Err(format!("unknown stamp environment flag: {flag}")),
         }
     }
+    let output = output.ok_or("missing --output")?;
+    let template = template.ok_or("missing --volatile-template")?;
     // Match process_wrapper's ordering: file values override the action env;
     // later files override earlier files. The compiler wrapper applies volatile
     // stamps after loading this file.
@@ -40,37 +42,22 @@ pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> 
         environment.remove(&key);
     }
     let (environment, volatile) = resolve_environment(environment, stable.into_iter());
-    if let Some(path) = template {
-        std::fs::write(path, volatile).map_err(|e| e.to_string())?;
-    }
-    let output = output.ok_or("missing --output")?;
+    std::fs::write(template, volatile).map_err(|e| e.to_string())?;
     std::fs::write(output, encode(environment)?).map_err(|e| e.to_string())
 }
 
 fn volatile_template(environment: &HashMap<String, String>) -> String {
-    // Unknown keys produce an identity mapping ("KEY {KEY}"). Only inspect
-    // the final environment, including values introduced by stable stamps.
-    let mut keys = std::collections::BTreeSet::new();
-    for value in environment.values() {
-        for tail in value.split('{').skip(1) {
-            // A nested substitution can create another key. For example,
-            // {{INNER}} becomes {name} when INNER is "name".
-            let Some((key, _)) = tail.split_once('}') else {
-                return "\nALL\n".into();
-            };
-            if !key.contains([' ', '\n']) {
-                keys.insert(key);
-            }
-        }
-    }
-    // _volatile_substitutions expands the final line to the complete
-    // status file when a per-key projection would lose information.
-    let mut template: String = keys
+    // Unknown keys keep their "KEY {KEY}" line, leaving the placeholder intact.
+    environment
+        .values()
+        .flat_map(|value| value.split('{').skip(1))
+        .filter_map(|tail| tail.split_once('}'))
+        .map(|(key, _)| key)
+        .filter(|key| !key.is_empty() && !key.contains([' ', '\n']))
+        .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|key| format!("{key} {{{key}}}\n"))
-        .collect();
-    template.push_str("\nIF_COMPLEX\n");
-    template
+        .collect()
 }
 
 fn resolve_environment(
@@ -200,14 +187,17 @@ mod tests {
         );
         assert_eq!(
             template,
-            "BUILD_TIMESTAMP {BUILD_TIMESTAMP}\nLIVE {LIVE}\nMISSING {MISSING}\n\nIF_COMPLEX\n"
+            "BUILD_TIMESTAMP {BUILD_TIMESTAMP}\nLIVE {LIVE}\nMISSING {MISSING}\n"
         );
     }
 
     #[test]
-    fn nested_placeholders_need_the_ordered_status_file() {
-        let env = HashMap::from([("MARK".to_owned(), "{{INNER}}".to_owned())]);
-        assert_eq!(volatile_template(&env), "\nALL\n");
+    fn nested_json_keeps_only_the_requested_stamp() {
+        let env = HashMap::from([(
+            "CONFIG".to_owned(),
+            r#"{"build":{"version":"{LIVE}"}}"#.to_owned(),
+        )]);
+        assert_eq!(volatile_template(&env), "LIVE {LIVE}\n");
     }
 
     #[test]

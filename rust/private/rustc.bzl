@@ -2388,17 +2388,7 @@ def _normalize_sources(ctx, normalizer, srcs, compile_data):
 
 def _volatile_substitutions(status):
     """Fill the status lines requested by RustStampEnv."""
-
-    # Braces can create new placeholders in later substitutions. A trailing
-    # backslash can join consecutive lines in the wrapper's status reader.
-    # In either case keep the original ordered stream. The other template
-    # lines remain identity substitutions. A marker occupies a line by
-    # itself, so no "key value" record can be mistaken for one.
-    full = "".join([k + " " + status[k] + "\n" for k in sorted(status)])
-    for key, value in status.items():
-        if "{" in key or "}" in key or "{" in value or "}" in value or value.endswith("\\"):
-            return {"\nALL\n": full, "\nIF_COMPLEX\n": full}
-    return {"\nALL\n": full, "\nIF_COMPLEX\n": ""} | {"{" + k + "}": v for k, v in status.items()}
+    return {"{" + key + "}": value for key, value in status.items()}
 
 def rustc_compile(
         *,

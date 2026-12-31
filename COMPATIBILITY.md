@@ -46,6 +46,11 @@ keys. Bazel must allow the repository that provides `@rules_rust` to call
 this API, even with path mapping off. When the `rules_rs` extension supplies
 `@rules_rust`, this requires access for `rules_rs` at `rust/private`.
 
+Use `{KEY}` placeholders in the effective compiler environment, including
+those introduced by stable stamps. Volatile values should be single-line
+literals. Nested placeholders and chains of volatile substitutions are
+unsupported.
+
 [Path mapping](docs/src/path_mapping.md#requirements) has additional
 requirements on Bazel 9. Mapped, stamped builds need the workspace status
 fix included in 9.4.0. Generated native toolchain paths can still require a
