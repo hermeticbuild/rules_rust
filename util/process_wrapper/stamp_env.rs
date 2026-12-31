@@ -27,7 +27,11 @@ pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> 
     // later files override earlier files. The compiler wrapper applies volatile
     // stamps after loading this file.
     let mut environment = read_environment(&declared_env.ok_or("missing --declared-env-file")?)?;
-    environment.extend(crate::options::env_from_files(env_files).map_err(|e| e.to_string())?);
+    // Leave Cargo directory references for the compiler's execution layout.
+    environment.extend(
+        crate::options::env_from_files(env_files, HashMap::new(), &HashMap::new(), &HashMap::new())
+            .map_err(|e| e.to_string())?,
+    );
     // Values supplied by the compiler wrapper itself (such as OUT_DIR) take
     // precedence over both declared and file-provided values.
     for key in ignored_keys {
