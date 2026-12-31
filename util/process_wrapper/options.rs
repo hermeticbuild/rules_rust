@@ -68,6 +68,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     let mut out_dir_raw = None;
     let mut prepend_path_raw = None;
     let mut arg_file_raw = None;
+    let mut arg_file_out_dir_raw = None;
     let mut bin_arg_file_raw = None;
     let mut cargo_bin_name = None;
     let mut check_output_for_working_dir_raw = None;
@@ -112,6 +113,11 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         "--arg-file",
         "File(s) containing command line arguments to pass to the child process.",
         &mut arg_file_raw,
+    );
+    flags.define_repeated_flag(
+        "--arg-file-out-dir",
+        "FILE DIR: resolve a transitive argument file against its build script's OUT_DIR.",
+        &mut arg_file_out_dir_raw,
     );
     flags.define_repeated_flag(
         "--bin-arg-file",
@@ -270,7 +276,10 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         // handle the working-directory prefix.
         environment_file_block.insert("OUT_DIR".to_owned(), format!("${{pwd}}/{out_dir}"));
     }
-    let mut file_arguments = args_from_file(arg_file_raw.unwrap_or_default())?;
+    let mut file_arguments = args_from_file(
+        arg_file_raw.unwrap_or_default(),
+        &arg_file_out_dir_raw.unwrap_or_default(),
+    )?;
     if let Some(paths) = bin_arg_file_raw {
         let name = cargo_bin_name
             .as_deref()
@@ -280,7 +289,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
                     "--bin-arg-file requires a nonempty --cargo-bin-name".to_owned(),
                 )
             })?;
-        file_arguments.extend(select_binary_args(args_from_file(paths)?, name)?);
+        file_arguments.extend(select_binary_args(args_from_file(paths, &[])?, name)?);
     }
     // Process --copy-output
     let copy_output = copy_output_raw
@@ -390,7 +399,21 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     })
 }
 
-fn args_from_file(paths: Vec<String>) -> Result<Vec<String>, OptionError> {
+fn args_from_file(paths: Vec<String>, bindings: &[String]) -> Result<Vec<String>, OptionError> {
+    let mut file_dirs = HashMap::new();
+    for pair in bindings.chunks(2) {
+        let [path, dir] = pair else {
+            return Err(OptionError::Generic(
+                "--arg-file-out-dir requires FILE DIR".into(),
+            ));
+        };
+        // Shared files are fine unless a token actually needs a unique owner.
+        let owner = file_dirs.entry(path).or_insert(Some(dir));
+        if *owner != Some(dir) {
+            *owner = None;
+        }
+    }
+
     let mut args = vec![];
     for path in paths.iter() {
         let mut lines = read_file_to_array(path).map_err(|err| {
@@ -399,6 +422,16 @@ fn args_from_file(paths: Vec<String>) -> Result<Vec<String>, OptionError> {
                 err, paths
             ))
         })?;
+        if let Some(owner) = file_dirs.get(path) {
+            for line in &mut lines {
+                if line.contains("${out_dir}") {
+                    let dir = owner.ok_or_else(|| {
+                        OptionError::Generic(format!("ambiguous OUT_DIR for {path}"))
+                    })?;
+                    *line = line.replace("${out_dir}", dir);
+                }
+            }
+        }
         args.append(&mut lines);
     }
     Ok(args)
