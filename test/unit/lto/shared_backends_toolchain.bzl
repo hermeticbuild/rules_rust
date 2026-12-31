@@ -20,6 +20,9 @@ def _config_impl(ctx):
         features = [
             feature(name = "supports_pic", enabled = True),
             feature(name = "supports_start_end_lib", enabled = True),
+            feature(name = "fdo_instrument"),
+            feature(name = "fdo_optimize"),
+            feature(name = "cs_fdo_instrument"),
             feature(name = "thin_lto"),
             feature(name = "thin_lto_linkstatic_tests_use_shared_nonlto_backends"),
             feature(name = "thin_lto_all_linkstatic_use_shared_nonlto_backends"),
