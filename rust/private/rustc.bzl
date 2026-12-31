@@ -2485,7 +2485,9 @@ def rustc_compile(
     args_metadata = None
     if build_metadata:
         args_metadata, _ = construct_arguments(
-            emit = ["link"],
+            # rustc hashes the output types into the SVH, so they must match the full action.
+            # The hollow rlib always needs "link"; -Zno-codegen writes no object.
+            emit = ["link"] + [kind for kind in emit if kind != "link"],
             build_metadata = True,
             **common_args
         )
