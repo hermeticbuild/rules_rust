@@ -657,6 +657,12 @@ def _cargo_build_script_impl(ctx):
         # that doing so is more likely to hurt than help. If you need to change
         # ARFLAGS, make changes to cc-rs.
 
+        # On Linux and MinGW, cc-rs before 1.7.0 links libstdc++ whichever library
+        # the toolchain provides. Later versions still do with `-nostdinc++`.
+        static_runtime_libs = cc_toolchain.static_runtime_lib(feature_configuration = feature_configuration).to_list()
+        if "libc++.a" in [lib.basename for lib in static_runtime_libs]:
+            env.setdefault("CXXSTDLIB", "c++")
+
     if vfs_overlays:
         env["RULES_RUST_JSON_VFS_OVERLAYS"] = json.encode({
             source.removeprefix("${pwd}/"): destination.removeprefix("${pwd}/")
