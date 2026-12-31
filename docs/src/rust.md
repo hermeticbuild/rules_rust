@@ -32,6 +32,22 @@ directly to the crate types Cargo produces.
   `rust_library`/`rust_binary` (via `crate = ...`) to run its inline `#[test]`s,
   or compile a standalone test binary from its own `srcs`.
 
+### Native library searches with path mapping
+
+Bazel's experimental path stripping can put files from different configurations
+in one directory. A successful build can then link the wrong library. For
+example, suppose rustc searches `early/` before `late/` for `libpicked.a`.
+The target supplies `early/libfirst.a` and `late/libpicked.a`. If a procedural
+macro brings `early/libpicked.a` as execution data, stripping can put that
+archive first in the search. All three file paths are distinct, so Bazel's
+file collision check allows this layout.
+
+Keep unrelated archives in separate directories below the configuration
+prefix. Otherwise, add `tags = ["no-rust-path-mapping"]` to the crate that
+selects the archive. An `rlib` can bundle it before the final link, so tagging
+only the binary may be too late. If a Cargo build script also depends on the
+directory layout, use `--experimental_output_paths=off` for the build.
+
 ### Procedural macros that embed generated paths
 
 With Bazel path mapping, a generated file can have different paths when a
