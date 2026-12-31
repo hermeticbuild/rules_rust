@@ -1,4 +1,4 @@
-"""Deferred expansion of locations in Rust compiler flags.
+"""Deferred expansion of locations in Rust compiler flags and environment values.
 
 Inspired by Fabian Meumertzheim's expanders.bzl, in particular
 _resolve_via_native and the proposed tokens/emit API (A2) in docs/adoption.md.
@@ -75,7 +75,14 @@ def _tokens(ctx, value, targets, files):
     parts.append(ctx.expand_make_variables(value, ctx.expand_location(literal, targets), {}))
     return parts
 
+def _matches_generated_value(tokens, value):
+    """Check a configured value without retaining an extra expanded string."""
+    if not any([type(t) == "File" and not t.is_source for t in tokens]):
+        return False
+    return value == "".join([t.path if type(t) == "File" else t for t in tokens])
+
 location_expansion = struct(
     has_location_expansion = _has_location_expansion,
     make = _make,
+    matches_generated_value = _matches_generated_value,
 )
