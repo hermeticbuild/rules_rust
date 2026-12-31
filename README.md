@@ -10,6 +10,34 @@ This repository provides rules for building [Rust](https://www.rust-lang.org/) p
 
 The fastest way to try this in an empty project is to click the green "Use this template" button on https://github.com/bazel-starters/rust.
 
+### Path mapping
+
+When two configurations differ only in their output directories, Bazel can
+reuse the same Rust compilation and Cargo build-script results. Enable path
+mapping with `--experimental_output_paths=strip`. Check the
+[Bazel and toolchain requirements](COMPATIBILITY.md#what-bazel-versions-are-supported)
+before enabling it for stamped builds or native links.
+
+### LLVM profile-guided optimization
+
+On Bazel 9, Rust binaries and their `rlib` dependencies can participate in
+ordinary LLVM IR profiling on Linux and macOS. Select a Clang toolchain
+with native FDO support (for example, `llvm` 0.8.27). Match its LLVM major
+to the one reported by `rustc -vV` because both compilers share a profiling
+runtime.
+
+Enable `--@rules_rust//rust/settings:experimental_use_cc_common_link` for
+Rust binaries. Build with `-c opt --fdo_instrument=.`, run with
+`LLVM_PROFILE_FILE` set to a writable path such as `/tmp/app-%m.profraw`,
+and merge the raw profiles with a matching `llvm-profdata merge`. Expose the
+indexed file through a `fdo_profile` target and rebuild with
+`-c opt --fdo_profile=//path:profile` in place of `--fdo_instrument`.
+
+For distributed ThinLTO, enable `--features=thin_lto` for both builds.
+Rustc applies the profile before indexing. Pipelined metadata uses the same
+profile flags to keep crate hashes consistent. Execution tools, proc macros
+and bootstrap crates stay outside application profiling.
+
 ## Community
 
 General discussions and announcements take place in the [GitHub Discussions](https://github.com/bazelbuild/rules_rust/discussions), but there are

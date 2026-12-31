@@ -30,6 +30,7 @@ load("@rules_cc//cc/common:cc_debug_helper.bzl", "create_debug_packager_actions"
 load("@rules_cc//cc/common:cc_helper.bzl", "cc_helper", "linker_mode")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc/common:debug_package_info.bzl", "DebugPackageInfo")
+load("@rust_cc_compat//:fdo.bzl", "get_fdo_variables_and_inputs")
 load(":cargo_roots.bzl", "bind_cargo_roots")
 load(":common.bzl", "rust_common")
 load(":location_expansion.bzl", "location_expansion")
@@ -1056,10 +1057,18 @@ def collect_inputs(
     else:
         toolchain_files = [sysroot_files, toolchain.support_files]
 
+    # Relative includes use staged files. $(execpath) names the originals,
+    # including those inherited by a wrapped test. Custom rules that supply
+    # bare Labels already provide their files through compile_data.
+    declared_compile_data = [
+        target.files
+        for target in crate_info.compile_data_targets.to_list()
+        if type(target) == "Target"
+    ]
     nolinkstamp_compile_inputs = depset(
         nolinkstamp_compile_direct_inputs +
         ([] if experimental_use_cc_common_link else libs_from_linker_inputs),
-        transitive = [
+        transitive = declared_compile_data + [
             crate_info.srcs,
             transitive_crate_outputs,
             crate_info.compile_data,
@@ -1136,14 +1145,46 @@ def _will_emit_object_file(emit):
             return True
     return False
 
-def _supports_distributed_thin_lto(ctx, toolchain, crate_info):
-    """Whether `crate_info` can participate in distributed ThinLTO."""
+def _supports_llvm_codegen(ctx, toolchain, crate_info):
+    """Whether this crate can participate in distributed ThinLTO or IR profiling."""
     return (
         crate_info.type in ("bin", "lib", "rlib") and
         toolchain.target_arch not in ("wasm32", "wasm64") and
         not toolchain._bootstrapping and
         not is_no_std(ctx, toolchain, crate_info.is_test)
     )
+
+def _fdo_flags(ctx, cc_toolchain, features, crate_type, use_cc_common_link):
+    # --cs_fdo_instrument can be enabled without either ordinary FDO feature.
+    if any([
+        cc_common.is_enabled(feature_configuration = features, feature_name = name)
+        for name in ("cs_fdo_instrument", "cs_fdo_optimize")
+    ]):
+        fail("{}: Rust FDO does not support context-sensitive profiling".format(ctx.label))
+    if not any([
+        cc_common.is_enabled(feature_configuration = features, feature_name = name)
+        for name in ("fdo_instrument", "fdo_optimize")
+    ]):
+        return [], []
+    if crate_type == "bin" and not use_cc_common_link:
+        fail("{}: Rust FDO requires --@rules_rust//rust/settings:experimental_use_cc_common_link".format(ctx.label))
+    if ctx.configuration.coverage_enabled:
+        fail("{}: Rust FDO does not support coverage".format(ctx.label))
+
+    variables, inputs = get_fdo_variables_and_inputs(
+        cc_toolchain = cc_toolchain,
+        fdo_context = cc_toolchain._fdo_context,
+        feature_configuration = features,
+        cpp_configuration = cc_toolchain._cpp_configuration,
+    )
+    if variables.get("fdo_instrument_path"):
+        return ["-Cprofile-generate=" + variables["fdo_instrument_path"]], []
+
+    # The helper can also return auxiliary inputs unrelated to IR profiling.
+    for profile in inputs.to_list():
+        if profile.path == variables.get("fdo_profile_path"):
+            return [("-Cprofile-use=%s", profile)], [profile]
+    fail("{}: Rust FDO requires --fdo_instrument or an indexed LLVM profile".format(ctx.label))
 
 def _remove_codegen_units(flag):
     return None if flag.startswith("-Ccodegen-units") else flag
@@ -1292,7 +1333,8 @@ def construct_arguments(
         link_std_dylib = None,
         runtime_libs = None,
         linker_plugin_lto = False,
-        bin_link_flags = None):
+        bin_link_flags = None,
+        normalized_sources = None):
     """Builds an Args object containing common rustc flags
 
     Args:
@@ -1303,6 +1345,7 @@ def construct_arguments(
         cc_toolchain (CcToolchain): The CcToolchain for the current target.
         feature_configuration (FeatureConfiguration): Class used to construct command lines from CROSSTOOL features.
         crate_info (CrateInfo): The CrateInfo provider of the target crate
+        normalized_sources (File, optional): Directory containing normalized compiler inputs.
         dep_info (DepInfo): The DepInfo provider of the target crate
         linkstamp_outs (list): Linkstamp outputs of native dependencies
         ambiguous_libs (dict): Ambiguous libs, see `_disambiguate_libs`
@@ -1538,7 +1581,10 @@ def construct_arguments(
     rustc_flags = ctx.actions.args()
     rustc_flags.set_param_file_format("multiline")
     rustc_flags.use_param_file("@%s", use_always = always_use_param_file)
-    rustc_flags.add_all([(crate_info.root, crate_info.root_path)], map_each = _get_crate_root_path)
+    root = (crate_info.root, crate_info.root_path)
+    if normalized_sources:
+        root = (normalized_sources, paths.join(_source_path(crate_info.root), crate_info.root_path).rstrip("/"))
+    rustc_flags.add_all([root], map_each = _get_crate_root_path)
     rustc_flags.add(crate_info.name, format = "--crate-name=%s")
     rustc_flags.add(crate_info.type, format = "--crate-type=%s")
 
@@ -1889,6 +1935,15 @@ def construct_arguments(
                 format_each = "--remap-path-prefix=%s/=",
                 map_each = _args_map_bin_dir,
             )
+
+    if normalized_sources:
+        # rustc tries the last remap first. Strip the full directory before
+        # the coverage remap can strip just the bazel-out prefix.
+        rustc_flags.add_all(
+            [normalized_sources],
+            format_each = "--remap-path-prefix=%s/=",
+            expand_directories = False,
+        )
 
     if link_std_dylib:
         rustc_flags.add("--codegen=prefer-dynamic")
@@ -2277,6 +2332,34 @@ def setup_zself_profile(ctx, crate_info):
 
     return profiling_dir, profiling_flags
 
+def _source_path(src):
+    return "external/" + src.short_path[3:] if src.short_path.startswith("../") else src.short_path
+
+def _copy_input(src):
+    return ["copy", src.path, _source_path(src)]
+
+def _normalize_input(src):
+    return ["normalize", src.path, _source_path(src)]
+
+def _normalize_sources(ctx, normalizer, srcs, compile_data):
+    output = ctx.actions.declare_directory(ctx.label.name + "_normalized")
+    args = ctx.actions.args()
+    args.add_all([output], expand_directories = False)
+    args.add_all(srcs, map_each = _normalize_input)
+    args.add_all(compile_data, map_each = _copy_input)
+    args.use_param_file("%s", use_always = True)
+    args.set_param_file_format("multiline")
+    ctx.actions.run(
+        executable = normalizer[DefaultInfo].files_to_run,
+        arguments = [args],
+        inputs = depset(transitive = [srcs, compile_data]),
+        outputs = [output],
+        mnemonic = "RustNormalizeSources",
+        progress_message = "Normalizing production Rust sources for %{label}",
+        execution_requirements = {"supports-path-mapping": ""},
+    )
+    return output
+
 def rustc_compile(
         *,
         ctx,
@@ -2349,10 +2432,20 @@ def rustc_compile(
     else:
         direct_compile_data = []
 
+    normalized_sources = None
+    normalizer = getattr(attr, "source_normalizer", None)
+    if normalizer:
+        normalized_sources = _normalize_sources(
+            ctx,
+            normalizer,
+            depset(srcs + [crate_info_dict["root"]]),
+            crate_info_dict["compile_data"],
+        )
+
     crate_info = rust_common.create_crate_info(
         deps = depset(deps),
         proc_macro_deps = depset(proc_macro_deps),
-        srcs = depset(srcs),
+        srcs = depset([normalized_sources] if normalized_sources else srcs),
         extra_named_deps = extra_named_deps or depset([]),
         **crate_info_dict
     )
@@ -2390,6 +2483,10 @@ def rustc_compile(
     if crate_info.type in ("bin", "cdylib") and linker_inputs:
         # One or more of the transitive deps is a cc_library / cc_import
         extra_unsupported_features = []
+    llvm_codegen = _supports_llvm_codegen(ctx, rust_toolchain, crate_info)
+    supports_fdo = llvm_codegen and get_fdo_variables_and_inputs != None and not is_exec_configuration(ctx)
+    if not supports_fdo:
+        extra_unsupported_features.append("fdo_instrument")
     cc_toolchain, feature_configuration = find_cc_toolchain(
         ctx,
         extra_unsupported_features,
@@ -2398,7 +2495,7 @@ def rustc_compile(
         linkstamps = depset([])
 
     distributed_thin_lto = (
-        _supports_distributed_thin_lto(ctx, rust_toolchain, crate_info) and
+        llvm_codegen and
         feature_configuration != None and
         cc_common.is_enabled(
             feature_configuration = feature_configuration,
@@ -2469,6 +2566,13 @@ def rustc_compile(
         linker_inputs = linker_inputs,
     )
 
+    # rustc hashes profile flags. The hollow and full rlibs must agree even
+    # though the metadata action does not generate machine code.
+    if supports_fdo and cc_toolchain:
+        fdo_flags, fdo_inputs = _fdo_flags(ctx, cc_toolchain, feature_configuration, crate_info.type, use_cc_common_link)
+        rust_flags = rust_flags + fdo_flags
+        if fdo_inputs:
+            compile_inputs = depset(fdo_inputs, transitive = [compile_inputs])
     compile_inputs_metadata = compile_inputs
 
     # Metadata is emitted by a separate -Zno-codegen action. The full action
@@ -2562,9 +2666,7 @@ def rustc_compile(
         rust_toolchain.channel != "nightly"
     )
 
-    # Only the full compile declares the profile directory.
-    profiling_dir, profiling_flags = setup_zself_profile(ctx, crate_info)
-    args, env_from_args = construct_arguments(
+    common_args = dict(
         ctx = ctx,
         attr = attr,
         file = file,
@@ -2573,26 +2675,21 @@ def rustc_compile(
         sysroot_anchor = sysroot.anchor if sysroot else None,
         rust_std = sysroot.rust_std if sysroot else None,
         cc_toolchain = cc_toolchain,
-        emit = emit,
+        normalized_sources = normalized_sources,
         feature_configuration = feature_configuration,
         crate_info = crate_info,
         dep_info = dep_info,
         linkstamp_outs = linkstamp_outs,
         ambiguous_libs = ambiguous_libs,
         output_hash = output_hash,
-        rust_flags = rust_flags + profiling_flags,
         out_dir = out_dir,
         build_env_files = build_env_files,
         build_flags_files = build_flags_files,
         build_info = build_info,
-        bin_link_flags = getattr(build_info, "bin_link_flags", None) if build_info and crate_info.type == "bin" and not crate_info.is_test else None,
         force_all_deps_direct = force_all_deps_direct,
         use_json_output = bool(build_metadata) or bool(rustc_output) or bool(rustc_rmeta_output),
         skip_expanding_rustc_env = skip_expanding_rustc_env,
         require_explicit_unstable_features = require_explicit_unstable_features,
-        # _spawnvp in bootstrap_process_wrapper does not preserve embedded
-        # quotes in direct Windows arguments. rustc reads them from a response file.
-        always_use_param_file = rust_toolchain._bootstrapping,
         inject_allow_features_guardrail = inject_allow_features_guardrail,
         allowed_unstable_rust_features = allowed_unstable_rust_features,
         link_std_dylib = link_std_dylib,
@@ -2600,40 +2697,25 @@ def rustc_compile(
         linker_plugin_lto = distributed_thin_lto,
     )
 
+    # Only the full compile declares the profile directory.
+    profiling_dir, profiling_flags = setup_zself_profile(ctx, crate_info)
+    args, env_from_args = construct_arguments(
+        emit = emit,
+        rust_flags = rust_flags + profiling_flags,
+        bin_link_flags = getattr(build_info, "bin_link_flags", None) if build_info and crate_info.type == "bin" and not crate_info.is_test else None,
+        # _spawnvp in bootstrap_process_wrapper does not preserve embedded
+        # quotes in direct Windows arguments. rustc reads them from a response file.
+        always_use_param_file = rust_toolchain._bootstrapping,
+        **common_args
+    )
+
     args_metadata = None
     if build_metadata:
-        metadata_emit = ["link"]
         args_metadata, _ = construct_arguments(
-            ctx = ctx,
-            attr = attr,
-            file = file,
-            toolchain = rust_toolchain,
-            tool_file = tool_file,
-            sysroot_anchor = sysroot.anchor if sysroot else None,
-            rust_std = sysroot.rust_std if sysroot else None,
-            cc_toolchain = cc_toolchain,
-            emit = metadata_emit,
-            feature_configuration = feature_configuration,
-            crate_info = crate_info,
-            dep_info = dep_info,
-            linkstamp_outs = linkstamp_outs,
-            ambiguous_libs = ambiguous_libs,
-            output_hash = output_hash,
+            emit = ["link"],
             rust_flags = rust_flags,
-            out_dir = out_dir,
-            build_env_files = build_env_files,
-            build_flags_files = build_flags_files,
-            build_info = build_info,
-            force_all_deps_direct = force_all_deps_direct,
-            use_json_output = True,
             build_metadata = True,
-            skip_expanding_rustc_env = skip_expanding_rustc_env,
-            require_explicit_unstable_features = require_explicit_unstable_features,
-            inject_allow_features_guardrail = inject_allow_features_guardrail,
-            allowed_unstable_rust_features = allowed_unstable_rust_features,
-            link_std_dylib = link_std_dylib,
-            runtime_libs = runtime_libs,
-            linker_plugin_lto = distributed_thin_lto,
+            **common_args
         )
 
     env = dict(ctx.configuration.default_shell_env)
