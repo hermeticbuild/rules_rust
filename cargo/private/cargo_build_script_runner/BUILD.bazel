@@ -1,5 +1,9 @@
-load("//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//rust:defs.bzl", "rust_binary", "rust_test")
 
+# buildifier: disable=bzl-visibility
+load("//rust/private:rust.bzl", "rust_library")
+
+# The source normalizer's own crates run build scripts, so normalizing this library would be a cycle.
 rust_library(
     name = "cargo_build_script_runner",
     srcs = [
@@ -8,6 +12,7 @@ rust_library(
         "vfs_overlay.rs",
     ],
     edition = "2018",
+    proc_macro_deps = ["@rules_rust_tinyjson//:tinyjson"],
     deps = ["@rules_rust_tinyjson//:tinyjson"],
 )
 

@@ -90,3 +90,11 @@ jobs:
             "${REMOTE_ARGS[@]}" \
             "${PLATFORM_ARGS[@]}" \
             //...
+
+      - name: bazel test prost_without_rustfmt
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: test/integration/prost_without_rustfmt
+        env:
+          USE_BAZEL_VERSION: 9.1.0
+        run: bazel --bazelrc="$GITHUB_WORKSPACE/.github/github.bazelrc" test //...
