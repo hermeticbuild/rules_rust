@@ -215,7 +215,7 @@ def _rust_library_common(ctx, crate_type):
     if crate_type in ["cdylib", "staticlib"]:
         output_hash = None
     else:
-        output_hash = determine_output_hash(crate_root, ctx.label)
+        output_hash = determine_output_hash(crate_root, ctx.label, ctx.attr)
 
     rust_lib_name = determine_lib_name(
         crate_name,
@@ -253,10 +253,7 @@ def _rust_library_common(ctx, crate_type):
         ctx = ctx,
         attr = ctx.attr,
         toolchain = toolchain,
-        # An input can collide with just one of the full and hollow rlib
-        # outputs, so Bazel may map only one action. A generated or staged
-        # crate root would then give rustc two different source paths.
-        allow_path_mapping = crate_type in ("lib", "rlib") and crate_root.is_source,
+        allow_path_mapping = crate_type in ("lib", "rlib"),
         output_hash = output_hash,
         crate_info_dict = dict(
             name = crate_name,
@@ -318,7 +315,7 @@ def _rust_binary_impl(ctx):
     rustc_rmeta_output = None
     if can_build_metadata(toolchain, ctx, ctx.attr.crate_type):
         rust_metadata = ctx.actions.declare_file(
-            metadata_output_path(toolchain, "lib{}-{}".format(crate_name, determine_output_hash(crate_root, ctx.label))),
+            metadata_output_path(toolchain, "lib{}-{}".format(crate_name, determine_output_hash(crate_root, ctx.label, ctx.attr))),
             sibling = output,
         )
         rustc_rmeta_output = generate_output_diagnostics(ctx, toolchain, rust_metadata)
@@ -417,7 +414,7 @@ def _rust_test_impl(ctx):
         crate = ctx.attr.crate[rust_common.crate_info] if rust_common.crate_info in ctx.attr.crate else ctx.attr.crate[rust_common.test_crate_info].crate
 
         crate_name = crate.name
-        output_hash = determine_output_hash(crate.root, ctx.label)
+        output_hash = determine_output_hash(crate.root, ctx.label, ctx.attr)
         output = ctx.actions.declare_file(
             ctx.label.name + toolchain.binary_ext,
         )
@@ -488,7 +485,7 @@ def _rust_test_impl(ctx):
             crate_root = crate_root_src(ctx.attr.name, ctx.attr.crate_name, ctx.files.srcs, crate_root_type)
         srcs, compile_data, crate_root = transform_sources(ctx, ctx.files.srcs, ctx.files.compile_data, crate_root)
 
-        output_hash = determine_output_hash(crate_root, ctx.label)
+        output_hash = determine_output_hash(crate_root, ctx.label, ctx.attr)
         output = ctx.actions.declare_file(
             ctx.label.name + toolchain.binary_ext,
         )
@@ -742,6 +739,9 @@ RUSTC_ATTRS = {
     ),
     "_extra_rustc_flags": attr.label(
         default = Label("//rust/settings:extra_rustc_flags"),
+    ),
+    "_generated_crate_variant": attr.label(
+        default = Label("//rust/settings:generated_crate_variant"),
     ),
     "_per_crate_rustc_flag": attr.label(
         default = Label("//rust/settings:per_crate_rustc_flag"),
