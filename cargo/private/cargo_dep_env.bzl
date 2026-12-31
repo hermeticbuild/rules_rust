@@ -25,13 +25,10 @@ def _cargo_dep_env_impl(ctx):
         if not out_dir.is_directory:
             fail("out_dir must be a directory artifact")
 
-        # BuildInfos in this list are collected up for all transitive cargo_build_script
-        # dependencies. This is important for any flags set in `dep_env` which reference this
-        # `out_dir`.
-        #
-        # TLDR: This BuildInfo propagates up build script dependencies.
+        # Match DepInfo.dep_env so the consuming script can resolve
+        # ${pwd}/${out_dir} against this file's directory in its own sandbox.
         build_infos.append(BuildInfo(
-            dep_env = empty_file,
+            dep_env = ctx.file.src,
             flags = empty_file,
             linker_flags = empty_file,
             link_search_paths = empty_file,
@@ -87,8 +84,10 @@ cargo_dep_env = rule(
             doc = dedent("""\
                 Folder containing additional inputs when building all direct dependencies.
 
-                This has the same effect as a `cargo_build_script` which prints
-                puts files into `$OUT_DIR`, but without requiring a build script.
+                When supplied, the prefix `${pwd}/${out_dir}` in a value in `src` refers
+                to this directory, even with path mapping disabled. For example,
+                `DEP_X_INCLUDE=${pwd}/${out_dir}/include` follows the consuming action's
+                layout. A path copied from the producing action may fail under path mapping.
             """),
             allow_single_file = True,
             mandatory = False,

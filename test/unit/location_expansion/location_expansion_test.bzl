@@ -4,7 +4,7 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//cargo:defs.bzl", "cargo_build_script")
 load("//rust:defs.bzl", "rust_common", "rust_library", "rust_test")
-load("//test/unit:common.bzl", "assert_argv_contains", "assert_env_value")
+load("//test/unit:common.bzl", "assert_argv_contains", "get_bin_dir_from_action")
 
 def _find_action(tut, mnemonic):
     for action in tut.actions:
@@ -81,8 +81,9 @@ def _location_expansion_build_script_env_test(ctx):
     env = analysistest.begin(ctx)
     tut = analysistest.target_under_test(env)
     action = _find_action(tut, "CargoBuildScriptRun")
-    expected = "${pwd}/" + ctx.bin_dir.path + "/test/unit/location_expansion/flag_execpaths.data"
-    assert_env_value(env, action, "MY_DATA", expected)
+    expected = "${pwd}/" + get_bin_dir_from_action(action) + "/test/unit/location_expansion/flag_execpaths.data"
+    asserts.false(env, "MY_DATA" in action.env)
+    assert_argv_contains(env, action, "--env=MY_DATA=" + expected)
     return analysistest.end(env)
 
 location_expansion_build_script_env_test = analysistest.make(_location_expansion_build_script_env_test)

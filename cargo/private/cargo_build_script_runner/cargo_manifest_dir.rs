@@ -257,9 +257,28 @@ impl RunfilesMaker {
         Ok(())
     }
 
+    fn handle_collision(
+        dest: &str,
+        existing: &Path,
+        src: &Path,
+        require_unique: bool,
+    ) -> Result<(), String> {
+        if Self::is_mergeable_metadata(dest) {
+            return Self::merge_metadata_file(existing, src);
+        }
+        // The runfiles map already deduplicates identical sources. Choosing
+        // the first of two different sources depends on their exec paths.
+        if require_unique {
+            return Err(format!(
+                "Multiple inputs provide Cargo manifest path '{dest}'. Give them distinct paths."
+            ));
+        }
+        Ok(())
+    }
+
     /// Create a runfiles directory.
     #[cfg(target_family = "unix")]
-    pub fn create_runfiles_dir(&self) -> Result<(), String> {
+    pub fn create_runfiles_dir(&self, require_unique: bool) -> Result<(), String> {
         for (src, dest) in &self.runfiles {
             let abs_dest = self.output_dir.join(dest);
 
@@ -281,9 +300,7 @@ impl RunfilesMaker {
             match symlink(&abs_src, &abs_dest) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if Self::is_mergeable_metadata(dest) {
-                        Self::merge_metadata_file(&abs_dest, &abs_src)?;
-                    }
+                    Self::handle_collision(dest, &abs_dest, &abs_src, require_unique)?;
                 }
                 Err(e) => {
                     return Err(format!(
@@ -301,7 +318,7 @@ impl RunfilesMaker {
 
     /// Create a runfiles directory.
     #[cfg(target_family = "windows")]
-    pub fn create_runfiles_dir(&self) -> Result<(), String> {
+    pub fn create_runfiles_dir(&self, require_unique: bool) -> Result<(), String> {
         if !self.output_dir.exists() {
             std::fs::create_dir_all(&self.output_dir).map_err(|e| {
                 format!(
@@ -335,9 +352,7 @@ impl RunfilesMaker {
                 match symlink(&abs_src, &abs_dest) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        if Self::is_mergeable_metadata(dest) {
-                            Self::merge_metadata_file(&abs_dest, &abs_src)?;
-                        }
+                        Self::handle_collision(dest, &abs_dest, &abs_src, require_unique)?;
                     }
                     Err(e) => {
                         return Err(format!(
@@ -349,9 +364,7 @@ impl RunfilesMaker {
                     }
                 }
             } else if abs_dest.exists() {
-                if Self::is_mergeable_metadata(dest) {
-                    Self::merge_metadata_file(&abs_dest, src)?;
-                }
+                Self::handle_collision(dest, &abs_dest, src, require_unique)?;
             } else {
                 std::fs::copy(src, &abs_dest).map_err(|e| {
                     format!(
@@ -570,6 +583,33 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn manifest_collisions() {
+        let tmp = std::env::var("TEST_TMPDIR").unwrap();
+        fs::write(format!("{tmp}/a"), "first").unwrap();
+        fs::write(format!("{tmp}/b"), "second").unwrap();
+        let stage = |dir, dest, other, require_unique| -> Result<String, String> {
+            let params = format!("{tmp}/manifest.params");
+            let output = format!("{tmp}/{dir}");
+            fs::write(
+                &params,
+                format!("{output}\n\n{tmp}/a={dest}\n{tmp}/{other}={dest}\n"),
+            )
+            .unwrap();
+            RunfilesMaker::from_param_file(&format!("@{params}"))
+                .create_runfiles_dir(require_unique)?;
+            Ok(fs::read_to_string(format!("{output}/{dest}")).unwrap())
+        };
+
+        let dest = "m/sdk/include/value.h";
+        assert_eq!(stage("configured", dest, "b", false).unwrap(), "first");
+        assert!(stage("mapped", dest, "b", true).unwrap_err().contains(dest));
+        assert_eq!(stage("repeated", dest, "a", true).unwrap(), "first");
+        for name in ["MANIFEST", "_repo_mapping"] {
+            assert_eq!(stage(name, name, "b", true).unwrap(), "first\nsecond");
+        }
+    }
 
     fn prepare_output_dir_with_symlinks() -> PathBuf {
         let test_tmp = PathBuf::from(std::env::var("TEST_TMPDIR").unwrap());

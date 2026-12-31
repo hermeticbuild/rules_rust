@@ -28,6 +28,8 @@ cargo_build_script(
 cargo_build_script(
     name = "set_out_dir_build",
     srcs = ["set_out_dir.rs"],
+    build_script_env = {"HEADERS": "$(execpath :dep_dir)"},
+    data = [":dep_dir"],
     edition = "2018",
     links = "Z",
 )
@@ -106,6 +108,7 @@ cargo_build_script(
 cargo_build_script(
     name = "read_out_dir",
     srcs = ["read_out_dir.rs"],
+    data = [":dep_dir"],
     edition = "2018",
     link_deps = [":set_out_dir"],
 )
@@ -138,13 +141,12 @@ rust_test(
     deps = [":read_dep_dir"],
 )
 
-# Map the compiler alone under strip. The script forwards a header from
-# set_out_dir's OUT_DIR, which the compiler sees through that library.
+# The script forwards a header from set_out_dir's OUT_DIR, which the
+# compiler sees through that library.
 rust_test(
     name = "build_read_out_dir",
     srcs = ["read_out_dir.rs"],
     edition = "2018",
-    tags = ["supports-path-mapping"],
     deps = [
         ":read_out_dir",
         ":set_out_dir",
@@ -159,12 +161,4 @@ cargo_dep_env(
     name = "set_dep_dir",
     src = "set_dep_dir.env",
     out_dir = "dep_dir",
-)
-
-genrule(
-    name = "gen_set_dep_dir",
-    srcs = ["dep_dir"],
-    outs = ["set_dep_dir.env"],
-    cmd = "echo DEP_DIR=\\$${pwd}/$(execpath dep_dir) > $@",
-    cmd_bat = "echo DEP_DIR=$${pwd}/$(execpath dep_dir) > $@",
 )

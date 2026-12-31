@@ -307,6 +307,7 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         &arg_file_out_dir_raw.unwrap_or_default(),
         &file_roots,
         &bindings,
+        None,
     )?;
     if let Some(paths) = bin_arg_file_raw {
         let name = cargo_bin_name
@@ -317,9 +318,12 @@ pub(crate) fn options() -> Result<Options, OptionError> {
                     "--bin-arg-file requires a nonempty --cargo-bin-name".to_owned(),
                 )
             })?;
-        file_arguments.extend(select_binary_args(
-            args_from_file(paths, &[], &FileRoots::new(), &Bindings::new())?,
-            name,
+        file_arguments.extend(args_from_file(
+            paths,
+            &[],
+            &file_roots,
+            &bindings,
+            Some(name),
         )?);
     }
     // Process --copy-output
@@ -430,17 +434,20 @@ pub(crate) fn options() -> Result<Options, OptionError> {
     })
 }
 
-// Only an owned search file can contain a directory reference. A valid
-// position with no matching input denotes a search that cannot succeed in
-// the sandbox. Skip it even in local builds where an undeclared archive
-// might be visible. A mapped name could select another configuration's file.
-fn resolve_search(
+// A search with no matching input can be skipped. An explicit linker
+// operand is required and must never silently disappear.
+fn resolve_cargo_arg(
     file: &str,
     arg: String,
     ids: Option<&[usize]>,
     inputs: &Bindings<'_>,
 ) -> Result<Option<String>, OptionError> {
-    let Some((prefix, path)) = search_path(&arg) else {
+    let link_arg = arg.strip_prefix("-Clink-arg=");
+    let (prefix, path) = if let Some(value) = link_arg {
+        cargo_roots::link_arg_path(value)
+    } else if let Some(search) = search_path(&arg) {
+        search
+    } else {
         return Ok(Some(arg));
     };
     let Some((id, suffix)) = reference(file, path, ids).map_err(OptionError::Generic)? else {
@@ -449,6 +456,11 @@ fn resolve_search(
     // Only environment values can use an absent directory's fallback path.
     Ok(match inputs.get(&id) {
         Some((RootKind::Input, path)) => Some(format!("{prefix}${{pwd}}/{path}{suffix}")),
+        _ if link_arg.is_some() => {
+            return Err(OptionError::Generic(format!(
+                "missing Cargo directory {id} for linker argument {arg} in {file}"
+            )));
+        }
         _ => None,
     })
 }
@@ -458,6 +470,7 @@ fn args_from_file(
     bindings: &[String],
     file_roots: &FileRoots<'_>,
     inputs: &Bindings<'_>,
+    bin_name: Option<&str>,
 ) -> Result<Vec<String>, OptionError> {
     let file_dirs = file_bindings(bindings, "--arg-file-out-dir requires FILE DIR", Ok)
         .map_err(OptionError::Generic)?;
@@ -472,9 +485,13 @@ fn args_from_file(
         })?;
         let owner = file_dirs.get(path.as_str());
         let roots = file_roots.get(path.as_str());
+        let lines = match bin_name {
+            Some(name) => select_binary_args(lines, name)?,
+            None => lines,
+        };
         for mut line in lines {
             if let Some(ids) = roots {
-                let Some(resolved) = resolve_search(path, line, ids.as_deref(), inputs)? else {
+                let Some(resolved) = resolve_cargo_arg(path, line, ids.as_deref(), inputs)? else {
                     continue;
                 };
                 line = resolved;
@@ -713,7 +730,7 @@ mod test {
         ];
         let dirs = cargo_roots::bindings(&inputs).unwrap();
         let roots = cargo_roots::file_roots(&bindings).unwrap();
-        let args = args_from_file(files.clone(), &[], &roots, &dirs).unwrap();
+        let args = args_from_file(files.clone(), &[], &roots, &dirs, None).unwrap();
         assert_eq!(
             args,
             [
@@ -725,7 +742,35 @@ mod test {
         let mut conflicting = bindings.to_vec();
         conflicting.extend([files[0].clone(), "1,0".into()]);
         let conflicts = cargo_roots::file_roots(&conflicting).unwrap();
-        assert!(args_from_file(files, &[], &conflicts, &dirs).is_err());
+        assert!(args_from_file(files, &[], &conflicts, &dirs, None).is_err());
+    }
+
+    #[test]
+    fn select_binary_before_resolving_required_linker_inputs() {
+        let tmp = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
+        let path = tmp.join("named.binlinkflags").display().to_string();
+        std::fs::write(
+            &path,
+            "other=-Clink-arg=${pwd}/${cargo_data:0}/missing.o\n\
+             unstaged=-Clink-arg=-L${pwd}/${cargo_data:0}\n\
+             chosen=-Clink-arg=-L${pwd}/${cargo_data:1}/lib\n\
+             =-Clink-arg=${pwd}/${cargo_data:1}/lib=a.o",
+        )
+        .unwrap();
+        let files = [path.clone(), "0,1".into()];
+        let roots = cargo_roots::file_roots(&files).unwrap();
+        let inputs = ["default:0:absent".into(), "input:1:staged".into()];
+        let dirs = cargo_roots::bindings(&inputs).unwrap();
+        let read = |name| args_from_file(vec![path.clone()], &[], &roots, &dirs, Some(name));
+        assert_eq!(
+            read("chosen").unwrap(),
+            [
+                "-Clink-arg=-L${pwd}/staged/lib",
+                "-Clink-arg=${pwd}/staged/lib=a.o"
+            ]
+        );
+        assert!(read("other").is_err());
+        assert!(read("unstaged").is_err());
     }
 
     #[test]
@@ -757,7 +802,8 @@ mod test {
 
     #[test]
     fn invalid_cargo_searches_are_never_silently_omitted() {
-        let resolve = |arg: &str| resolve_search("search", arg.into(), Some(&[0]), &HashMap::new());
+        let resolve =
+            |arg: &str| resolve_cargo_arg("search", arg.into(), Some(&[0]), &HashMap::new());
         for arg in [
             "-L${pwd}/${cargo_data:1}",
             "-L${pwd}/${cargo_data:+0}",
