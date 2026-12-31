@@ -62,10 +62,17 @@ For `cargo::rustc-link-arg`, the runner can rebind a whole object path or a
 joined `-L<directory>` argument under `OUT_DIR` or a known generated directory.
 Paths embedded in linker-specific syntax such as `-Wl,...` cannot be rebound.
 
-A script may keep configured paths under strip. Examples include an opaque
-toolchain flag naming a generated sysroot and a location exposing a single
-generated data file that the script might export to its compiler. Other
-scripts in the same build can still run mapped.
+Using `$(execpath …)`, `$(location …)` or their plural forms in
+`build_script_env` for an individual generated `data` file keeps the script
+on configured paths. Put executables used only by the script in `tools` so
+they run in the execution configuration.
+
+By default the C++ toolchain supplies `CFLAGS` and `CXXFLAGS`. Toolchain
+authors should mark generated execroot-relative paths in feature flags and
+environment entries with `%{path:...}` and use Bazel with the
+[tool, argument and environment fixes](https://github.com/bazelbuild/bazel/pull/30789).
+A path hidden in an opaque flag can still point into the wrong directory
+under strip.
 
 ## Toolchain
 

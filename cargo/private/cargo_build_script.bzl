@@ -21,8 +21,8 @@ load(
     "//rust/private:rustc.bzl",
     "collect_cfg_query_rustc_flags",
     "get_compilation_mode_opts",
-    "get_linker_and_args",
     "has_generated_rustc_flags",
+    "linker",
 )
 
 # buildifier: disable=bzl-visibility
@@ -77,46 +77,68 @@ rather than going through this rule.
     executable = True,
 )
 
-def get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration):
-    """Gather cc environment variables from the given `cc_toolchain`
+def _native_config(ctx, toolchain, cc_toolchain, feature_configuration):
+    link = linker.configure(ctx, "bin", toolchain, cc_toolchain, feature_configuration, None, False)
+    c, cxx = None, None
+    if cc_toolchain:
+        c = cc_common.create_compile_variables(
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.conlyopts,
+        )
+        cxx = cc_common.create_compile_variables(
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.cxxopts,
+        )
+    return struct(
+        link = link,
+        c = c,
+        cxx = cxx,
+        path_separator = ";" if "windows" in toolchain.exec_triple.str else ":",
+    )
 
-    Args:
-        ctx (ctx): The current rule's context.
-        cc_toolchain (cc_toolchain): The current rule's `cc_toolchain`.
-        feature_configuration (FeatureConfiguration): Class used to construct command lines from CROSSTOOL features.
+def _native_env(config, overlays = None, runfiles_dir = None):
+    env = dict(linker.env(config.link))
+    env["LDFLAGS"] = " ".join(_pwd_flags(linker.args(config.link), overlays, runfiles_dir))
+    env["CFLAGS"] = ""
+    env["CXXFLAGS"] = ""
+    if config.c == None:
+        return env
 
-    Returns:
-        tuple: A tuple of the following items:
-            - (sequence): A flattened list of C command line flags.
-            - (sequence): A flattened list of CXX command line flags.
-            - (dict): C environment variables to be set for this configuration.
-    """
-    c_compile_variables = cc_common.create_compile_variables(
-        feature_configuration = feature_configuration,
-        cc_toolchain = cc_toolchain,
-        user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.conlyopts,
-    )
-    cxx_compile_variables = cc_common.create_compile_variables(
-        feature_configuration = feature_configuration,
-        cc_toolchain = cc_toolchain,
-        user_compile_flags = ctx.fragments.cpp.copts + ctx.fragments.cpp.cxxopts,
-    )
-    cc_c_args = cc_common.get_memory_inefficient_command_line(
-        feature_configuration = feature_configuration,
+    # MSVC requires INCLUDE to be set.
+    include = cc_common.get_environment_variables(
+        feature_configuration = config.link.feature_configuration,
         action_name = ACTION_NAMES.c_compile,
-        variables = c_compile_variables,
-    )
-    cc_cxx_args = cc_common.get_memory_inefficient_command_line(
-        feature_configuration = feature_configuration,
-        action_name = ACTION_NAMES.cpp_compile,
-        variables = cxx_compile_variables,
-    )
-    cc_env = cc_common.get_environment_variables(
-        feature_configuration = feature_configuration,
-        action_name = ACTION_NAMES.c_compile,
-        variables = c_compile_variables,
-    )
-    return cc_c_args, cc_cxx_args, cc_env
+        variables = config.c,
+    ).get("INCLUDE")
+    if include:
+        env["INCLUDE"] = config.path_separator.join(_pwd_paths(include.split(config.path_separator)))
+
+    # cc-rs uses these flags to determine the Apple deployment target.
+    for key, action, variables in [
+        ("CFLAGS", ACTION_NAMES.c_compile, config.c),
+        ("CXXFLAGS", ACTION_NAMES.cpp_compile, config.cxx),
+    ]:
+        flags = cc_common.get_memory_inefficient_command_line(
+            feature_configuration = config.link.feature_configuration,
+            action_name = action,
+            variables = variables,
+        )
+        if config.link.target_abi != "msvc":
+            # gcc forwards only -fdebug-prefix-map to a separate assembler.
+            flags = flags + ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
+        env[key] = " ".join(_pwd_flags(flags, overlays, runfiles_dir))
+    return env
+
+def _native_assignments(request):
+    # Re-expand each C++ action once for the keys still owned by the toolchain.
+    values = _native_env(request.config)
+    assignments = []
+    for key, suffix in request.suffixes.items():
+        tail = "".join([part.path if type(part) == "File" else part for part in suffix])
+        assignments.append("--env=" + key + "=" + values[key] + tail)
+    return assignments
 
 # These get replaced with the non-hermetic values magically, and result in
 # absolute paths, so they shouldn't have PWD prefixed.
@@ -539,11 +561,10 @@ def _cc_tool(feature_configuration, action_name, output_root, path = None):
         return _env_path(tool, map_each = _cc_tool_path)
     return path
 
-def _native_paths_supported(env, linker_env, output_root):
-    # Feature operands, paths inside JSON overlays and tool overrides are
-    # opaque strings. Keep the configured layout instead of rewriting them.
-    keys = _NATIVE_TOOLS + ["CFLAGS", "CXXFLAGS", "LDFLAGS", "INCLUDE", "RULES_RUST_JSON_VFS_OVERLAYS"]
-    for key in keys + list(linker_env):
+def _native_paths_supported(env, native_env, output_root):
+    # Keep configured paths for values the C++ getters cannot re-expand.
+    keys = _NATIVE_TOOLS + ["INCLUDE", "RULES_RUST_JSON_VFS_OVERLAYS"]
+    for key in keys + list(native_env):
         value = env.get(key)
         if type(value) == "string" and output_root in value.replace("\\", "/"):
             return False
@@ -671,30 +692,28 @@ def _cargo_build_script_impl(ctx):
 
     # Explicit opt-in: arbitrary YAML is not parsed by the JSON adapter.
     vfs_overlays = {} if _feature_enabled(ctx, "cargo-rebase-json-vfs-overlays") else None
-    linker, _, link_args, linker_env = get_linker_and_args(ctx, "bin", toolchain, cc_toolchain, feature_configuration, None)
-    env.update(**linker_env)
     output_root = ctx.bin_dir.path.partition("/")[0] + "/"
-    if toolchain.linker and linker == toolchain.linker.path:
-        env["LD"] = _env_path(toolchain.linker)
+    config = _native_config(ctx, toolchain, cc_toolchain, feature_configuration)
+    native_env = _native_env(config, vfs_overlays, runfiles_dir.path)
+    env.update(native_env)
+
+    # Only the toolchain can mark generated operands with %{path:...}.
+    # Leave raw user flags and JSON overlay contents on configured paths.
+    if ctx.attr.encode_directive_paths and not vfs_overlays:
+        cpp = ctx.fragments.cpp
+        raw_flags = cpp.copts + cpp.conlyopts + cpp.cxxopts + cpp.linkopts
+        if not any([output_root in f.replace("\\", "/") for f in raw_flags]):
+            for key, value in native_env.items():
+                if output_root in value.replace("\\", "/"):
+                    # Recompute the prefix in Args unless a later override wins.
+                    env[key] = struct(suffix = [])
+
+    if config.link.rust_linker:
+        env["LD"] = _env_path(config.link.rust_linker)
     else:
-        env["LD"] = _cc_tool(feature_configuration, ACTION_NAMES.cpp_link_executable, output_root, linker)
-    env["LDFLAGS"] = " ".join(_pwd_flags(link_args, vfs_overlays, runfiles_dir.path))
-
-    # Defaults for cxx flags.
+        env["LD"] = _cc_tool(feature_configuration, config.link.action_name, output_root)
     env["ARFLAGS"] = ""
-    env["CFLAGS"] = ""
-    env["CXXFLAGS"] = ""
     if cc_toolchain:
-        # MSVC requires INCLUDE to be set
-        cc_c_args, cc_cxx_args, cc_env = get_cc_compile_args_and_env(ctx, cc_toolchain, feature_configuration)
-        include = cc_env.get("INCLUDE")
-        if include:
-            if toolchain.exec_triple.str.find("windows") > 0:
-                path_separator = ";"
-            else:
-                path_separator = ":"
-            env["INCLUDE"] = path_separator.join(_pwd_paths(include.split(path_separator)))
-
         toolchain_tools.append(cc_toolchain.all_files)
 
         env["CC"] = _cc_tool(feature_configuration, ACTION_NAMES.c_compile, output_root)
@@ -718,17 +737,6 @@ def _cargo_build_script_impl(ctx):
             # Legacy toolchains can supply an archiver without an action config.
             env["AR"] = cc_toolchain.ar_executable
 
-        # Populate CFLAGS and CXXFLAGS that cc-rs relies on when building from source, in particular
-        # to determine the deployment target when building for apple platforms (`macosx-version-min`
-        # for example, itself derived from the `macos_minimum_os` Bazel argument).
-        if toolchain.target_abi != "msvc":
-            # gcc forwards only the `-fdebug-prefix-map` spelling to a separate
-            # `as`, so without it `.S` sources keep an absolute `DW_AT_comp_dir`.
-            prefix_map_args = ["-ffile-prefix-map=${pwd}=.", "-fdebug-prefix-map=${pwd}=."]
-            cc_c_args = cc_c_args + prefix_map_args
-            cc_cxx_args = cc_cxx_args + prefix_map_args
-        env["CFLAGS"] = " ".join(_pwd_flags(cc_c_args, vfs_overlays, runfiles_dir.path))
-        env["CXXFLAGS"] = " ".join(_pwd_flags(cc_cxx_args, vfs_overlays, runfiles_dir.path))
         # It may be tempting to forward ARFLAGS, but cc-rs is opinionated enough
         # that doing so is more likely to hurt than help. If you need to change
         # ARFLAGS, make changes to cc-rs.
@@ -761,7 +769,7 @@ def _cargo_build_script_impl(ctx):
 
     # Add environment variables from the Rust toolchain.
     env.update(toolchain.env)
-    native_safe = _native_paths_supported(env, linker_env, output_root)
+    native_safe = _native_paths_supported(env, native_env, output_root)
 
     known_variables = {}
 
@@ -983,13 +991,16 @@ def _cargo_build_script_impl(ctx):
         )
 
     # Toolchain and build_script_env overrides have already replaced defaults.
-    # Only the remaining deferred values need the runner's execution paths.
+    # A user flag suffix can itself contain generated locations.
     action_env = {}
+    native_suffixes = {}
     for key, value in env.items():
         if type(value) == "string":
             action_env[key] = value
         elif type(value) == "list":
             args.add_joined(["--env=" + key + "="] + value, join_with = "", expand_directories = False)
+        elif hasattr(value, "suffix"):
+            native_suffixes[key] = value.suffix
         else:
             args.add_all(
                 [value.source],
@@ -998,10 +1009,14 @@ def _cargo_build_script_impl(ctx):
                 expand_directories = False,
             )
 
+    if native_suffixes:
+        args.add_all([struct(config = config, suffixes = native_suffixes)], map_each = _native_assignments)
+
     if supports_path_mapping:
         # Mapping can reorder the sources of a manifest entry. Only the
         # runner sees every destination after tree artifacts are expanded.
         args.add("--require_unique_manifest_paths")
+
     ctx.actions.run(
         executable = ctx.executable._cargo_build_script_runner,
         arguments = [args, runfiles_args],
@@ -1244,8 +1259,11 @@ def _merge_env_dict(prefix_dict, suffix_dict):
     for key in ["CFLAGS", "CXXFLAGS", "LDFLAGS"]:
         if key in prefix_dict and key in suffix_dict and prefix_dict[key]:
             suffix = suffix_dict.pop(key)
-            prefix = prefix_dict[key] + " "
-            prefix_dict[key] = [prefix] + suffix if type(suffix) == "list" else prefix + suffix
+            if type(prefix_dict[key]) == "string":
+                prefix = prefix_dict[key] + " "
+                prefix_dict[key] = [prefix] + suffix if type(suffix) == "list" else prefix + suffix
+            else:
+                prefix_dict[key] = struct(suffix = [" "] + (suffix if type(suffix) == "list" else [suffix]))
     prefix_dict.update(suffix_dict)
 
 def _fail_on_rlocationpath_env(env):

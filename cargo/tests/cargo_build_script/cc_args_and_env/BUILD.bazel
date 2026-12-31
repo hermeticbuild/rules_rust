@@ -84,6 +84,11 @@ tree_archiver_test(
     use_bindir = True,
 )
 
+tree_archiver_test(
+    name = "generated_sdk_test",
+    generated_sdk = True,
+)
+
 libpath_absolute_test(name = "libpath_absolute_test")
 
 libpath_relative_test(name = "libpath_relative_test")
