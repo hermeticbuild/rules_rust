@@ -441,14 +441,8 @@ struct Args {
     /// The path to the package info file.
     package_info_file: PathBuf,
 
-    /// The proto files to compile.
-    proto_files: Vec<PathBuf>,
-
     /// Additional source files to append to the generated rust source.
     additional_srcs: Vec<PathBuf>,
-
-    /// The include directories.
-    includes: Vec<String>,
 
     /// Dependency descriptor sets.
     descriptor_set: PathBuf,
@@ -471,20 +465,18 @@ struct Args {
     /// Whether to generate tonic code.
     is_tonic: bool,
 
-    /// Extra arguments to pass to protoc.
+    /// Arguments forwarded to protoc, including input files.
     extra_args: Vec<String>,
 }
 
 impl Args {
     /// Parse the command-line arguments.
-    fn parse() -> Result<Args, String> {
+    fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         let mut protoc: Option<PathBuf> = None;
         let mut out_dir: Option<PathBuf> = None;
         let mut crate_name: Option<String> = None;
         let mut package_info_file: Option<PathBuf> = None;
-        let mut proto_files: Vec<PathBuf> = Vec::new();
         let mut additional_srcs: Vec<PathBuf> = Vec::new();
-        let mut includes = Vec::new();
         let mut descriptor_set = None;
         let mut out_librs: Option<PathBuf> = None;
         let mut rustfmt: Option<PathBuf> = None;
@@ -498,20 +490,6 @@ impl Args {
         let mut extra_args = Vec::new();
 
         let mut handle_arg = |arg: String| {
-            if !arg.starts_with('-') {
-                proto_files.push(PathBuf::from(arg));
-                return;
-            }
-
-            if arg.starts_with("-I") {
-                includes.push(
-                    arg.strip_prefix("-I")
-                        .expect("Failed to strip -I")
-                        .to_string(),
-                );
-                return;
-            }
-
             if arg == "--is_tonic" {
                 is_tonic = true;
                 return;
@@ -522,12 +500,13 @@ impl Args {
                 return;
             }
 
-            if !arg.contains('=') {
+            // A bare argument can be the value of a flag such as --descriptor_set_in.
+            // Keep it next to its flag instead of grouping it with the proto files.
+            let Some(parts) = arg.split_once('=') else {
                 extra_args.push(arg);
                 return;
-            }
+            };
 
-            let parts = arg.split_once('=').expect("Failed to split argument on =");
             match parts {
                 ("--protoc", value) => {
                     protoc = Some(PathBuf::from(value));
@@ -585,16 +564,14 @@ impl Args {
                 ("--label", value) => {
                     label = Some(value.to_string());
                 }
-                (arg, value) => {
-                    extra_args.push(format!("{}={}", arg, value));
-                }
+                _ => extra_args.push(arg),
             }
         };
 
         // Iterate over the given command line arguments parsing out arguments
         // for the process runner and arguments for protoc and potentially spawn
         // additional arguments needed by prost.
-        for arg in env::args().skip(1) {
+        for arg in args {
             if let Some(path) = arg.strip_prefix('@') {
                 // handle argfile
                 let file = std::fs::File::open(path)
@@ -655,9 +632,7 @@ impl Args {
             out_dir: out_dir.unwrap(),
             crate_name: crate_name.unwrap(),
             package_info_file: package_info_file.unwrap(),
-            proto_files,
             additional_srcs,
-            includes,
             descriptor_set: descriptor_set.unwrap(),
             out_librs: out_librs.unwrap(),
             rustfmt,
@@ -760,9 +735,7 @@ fn main() {
         crate_name,
         label,
         package_info_file,
-        proto_files,
         additional_srcs,
-        includes,
         descriptor_set,
         out_librs,
         rustfmt,
@@ -771,7 +744,7 @@ fn main() {
         is_tonic,
         extra_args,
         compile_well_known_types,
-    } = Args::parse().expect("Failed to parse args");
+    } = Args::parse(env::args().skip(1)).expect("Failed to parse args");
 
     let out_dir = get_and_create_output_dir(&out_dir, &label);
 
@@ -824,14 +797,13 @@ fn main() {
         }
     }
 
-    args.extend(extra_args);
+    // Keep explicit --proto_path overrides ahead of Bazel's -I search paths.
     args.extend(
         proto_paths
             .iter()
             .map(|proto_path| format!("--proto_path={}", proto_path)),
     );
-    args.extend(includes.iter().map(|include| format!("-I{}", include)));
-    args.extend(proto_files.iter().map(|f| f.to_string_lossy().to_string()));
+    args.extend(extra_args);
 
     fs::write(&args_file, args.join("\n")).unwrap_or_else(|e| {
         panic!(
@@ -1006,6 +978,28 @@ mod test {
     use super::*;
 
     use prost_types::{FieldDescriptorProto, ServiceDescriptorProto};
+
+    #[test]
+    fn forwards_descriptor_set_inputs_in_order() {
+        let wrapper_args = [
+            "--protoc=protoc",
+            "--prost_out=out",
+            "--package_info_output=example=info",
+            "--out_librs=lib.rs",
+            "--descriptor_set=example.pb",
+            "--label=//:example",
+        ];
+        let params = PathBuf::from(env::var_os("TEST_TMPDIR").unwrap()).join("protoc.params");
+        for descriptors in ["example.pb:dep.pb", "example.pb;dep.pb"] {
+            let protoc_args = ["example.proto", "--descriptor_set_in", descriptors];
+            fs::write(&params, protoc_args.join("\n")).unwrap();
+            let argfile = format!("@{}", params.display());
+            for args in [protoc_args.as_slice(), &[argfile.as_str()]] {
+                let args = wrapper_args.iter().chain(args).map(|s| s.to_string());
+                assert_eq!(Args::parse(args).unwrap().extra_args, protoc_args);
+            }
+        }
+    }
 
     #[test]
     fn oneof_type_to_extern_paths_test() {

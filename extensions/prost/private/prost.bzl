@@ -34,6 +34,11 @@ RUST_EDITION = "2021"
 TOOLCHAIN_TYPE = "//extensions/prost:toolchain_type"
 
 def _create_proto_lang_toolchain(prost_toolchain):
+    # Older protobuf providers don't accept the separator for --descriptor_set_in.
+    kwargs = {}
+    if getattr(prost_toolchain, "host_path_separator", None):
+        kwargs["host_path_separator"] = prost_toolchain.host_path_separator
+
     proto_lang_toolchain = proto_common.ProtoLangToolchainInfo(
         out_replacement_format_flag = "--prost_out=%s",
         plugin_format_flag = prost_toolchain.prost_plugin_flag,
@@ -44,6 +49,7 @@ def _create_proto_lang_toolchain(prost_toolchain):
         protoc_opts = prost_toolchain.protoc_opts,
         progress_message = "Generating Prost Rust proto for %{label} (ProstGenProto)",
         mnemonic = "ProstGenProto",
+        **kwargs
     )
 
     return proto_lang_toolchain
@@ -491,6 +497,7 @@ def _rust_prost_toolchain_impl(ctx):
         prost_process_wrapper = ctx.attr._prost_process_wrapper,
         prost_types = ctx.attr.prost_types,
         proto_compiler = proto_compiler,
+        host_path_separator = getattr(proto_toolchain, "host_path_separator", None),
         protoc_opts = ctx.fragments.proto.experimental_protoc_opts,
         tonic_opts = ctx.attr.tonic_opts,
         tonic_plugin = ctx.attr.tonic_plugin,
