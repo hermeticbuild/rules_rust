@@ -2386,6 +2386,10 @@ def _normalize_sources(ctx, normalizer, srcs, compile_data):
     )
     return output
 
+def _volatile_substitutions(status):
+    """Fill the status lines requested by RustStampEnv."""
+    return {"{" + key + "}": value for key, value in status.items()}
+
 def rustc_compile(
         *,
         ctx,
@@ -2773,6 +2777,8 @@ def rustc_compile(
         stamp_args = ctx.actions.args()
         stamp_args.add("--resolve-stamp-env")
         stamp_args.add("--output", resolved_env)
+        volatile_template = ctx.actions.declare_file(crate_info.output.basename + ".volatile.template", sibling = crate_info.output)
+        stamp_args.add("--volatile-template", volatile_template)
         stamp_args.add("--stable-status-file", ctx.info_file)
         stamp_args.add("--declared-env-file", declared_env)
         stamp_args.add_all(build_env_files, before_each = "--env-file")
@@ -2781,7 +2787,7 @@ def rustc_compile(
         ctx.actions.run(
             executable = rust_toolchain.process_wrapper,
             inputs = build_env_files + [declared_env, ctx.info_file],
-            outputs = [resolved_env],
+            outputs = [resolved_env, volatile_template],
             arguments = [stamp_args],
             mnemonic = "RustStampEnv",
             progress_message = "Resolving Rust stamp environment %{label}",
@@ -2789,15 +2795,24 @@ def rustc_compile(
             execution_requirements = {"supports-path-mapping": ""},
         )
 
-        # Bazel ignores volatile status changes in its local incremental cache.
-        # Read it when rustc runs so a source edit picks up the current values.
-        stamp_inputs = [resolved_env, ctx.version_file]
+        # Bazel refreshes this transformation on every build while preserving
+        # volatile local invalidation. Remote keys see just the selected values.
+        # The API expects a package-relative path. Keep any subdirectory
+        # from binary_name, since two binaries may share a basename.
+        workspace = ctx.label.workspace_root
+        package = paths.join(ctx.bin_dir.path, "" if workspace.startswith("../") else workspace, ctx.label.package)
+        volatile_status = ctx.actions.transform_version_file(
+            transform_func = _volatile_substitutions,
+            template = volatile_template,
+            output_file_name = paths.relativize(crate_info.output.path, package) + ".volatile-status.txt",
+        )
+        stamp_inputs = [resolved_env, volatile_status]
         args.process_wrapper_flags.add("--resolved-env-file", resolved_env)
-        args.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
+        args.process_wrapper_flags.add("--volatile-status-file", volatile_status)
         compile_inputs = depset(stamp_inputs, transitive = [compile_inputs])
         if args_metadata:
             args_metadata.process_wrapper_flags.add("--resolved-env-file", resolved_env)
-            args_metadata.process_wrapper_flags.add("--volatile-status-file", ctx.version_file)
+            args_metadata.process_wrapper_flags.add("--volatile-status-file", volatile_status)
             compile_inputs_metadata = depset(stamp_inputs, transitive = [compile_inputs_metadata])
 
     # For a cdylib that might be added as a dependency to a cc_* target on Windows, it is important to include the

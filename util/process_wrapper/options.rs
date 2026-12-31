@@ -268,8 +268,11 @@ pub(crate) fn options() -> Result<Options, OptionError> {
         // sync with where the file is actually materialized.
         subst_mappings.push(("out_dir".to_owned(), out_dir.to_owned()));
     }
-    let volatile_stamp_mappings =
-        volatile_status_file_raw.map_or_else(Vec::new, |s| read_stamp_status_to_array(s).unwrap());
+    let volatile_stamp_mappings = volatile_status_file_raw
+        .map(read_volatile_status)
+        .transpose()
+        .map_err(OptionError::Generic)?
+        .unwrap_or_default();
     let files = cargo_file_roots.unwrap_or_default();
     let roots = cargo_roots.unwrap_or_default();
     let file_roots = cargo_roots::file_roots(&files).map_err(OptionError::Generic)?;

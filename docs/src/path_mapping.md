@@ -25,9 +25,10 @@ Bazel can reuse the result, including across machines sharing a remote cache.
 ## Requirements
 
 Use Bazel 9 with sandboxed or remote execution for this feature. Start
-with 9.4.0 if you use stamping. A build that leaves path mapping off
-can keep its existing Bazel and module requirements. The fixes below
-address different problems.
+with 9.4.0 if you use stamping. In both layouts, Bazel must also allow
+the repository providing `@rules_rust` to call `actions.transform_version_file`.
+When the `rules_rs` extension supplies the repository, check that Bazel
+allows `rules_rs` at `rust/private`.
 
 | If your build uses | What to check |
 | --- | --- |

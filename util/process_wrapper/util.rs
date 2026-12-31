@@ -33,6 +33,15 @@ pub(crate) fn read_stamp_status_to_array(path: String) -> Result<Vec<(String, St
     stamp_status_to_array(file)
 }
 
+pub(crate) fn read_volatile_status(
+    path: impl AsRef<std::path::Path>,
+) -> Result<Vec<(String, String)>, String> {
+    let status = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    // The template writes one independent record per key. A trailing backslash
+    // must not join it to whichever key happens to sort next.
+    status.lines().map(parse_status_line).collect()
+}
+
 fn read_to_array(reader: impl Read) -> Result<Vec<String>, String> {
     let reader = BufReader::new(reader);
     let mut ret = vec![];
@@ -65,16 +74,17 @@ fn read_to_array(reader: impl Read) -> Result<Vec<String>, String> {
 }
 
 fn stamp_status_to_array(reader: impl Read) -> Result<Vec<(String, String)>, String> {
-    let escaped_lines = read_to_array(reader)?;
-    escaped_lines
-        .into_iter()
-        .map(|l| {
-            let (s1, s2) = l
-                .split_once(' ')
-                .ok_or_else(|| format!("wrong workspace status file format for \"{l}\""))?;
-            Ok((s1.to_owned(), s2.to_owned()))
-        })
+    read_to_array(reader)?
+        .iter()
+        .map(|line| parse_status_line(line))
         .collect()
+}
+
+fn parse_status_line(line: &str) -> Result<(String, String), String> {
+    let (key, value) = line
+        .split_once(' ')
+        .ok_or_else(|| format!("wrong workspace status file format for \"{line}\""))?;
+    Ok((key.to_owned(), value.to_owned()))
 }
 
 #[cfg(test)]
@@ -94,6 +104,20 @@ string",
         ];
         let got = read_to_array(input.as_bytes()).unwrap();
         assert_eq!(expected, got);
+    }
+
+    #[test]
+    fn volatile_records_keep_trailing_backslashes() {
+        let tmp = std::path::PathBuf::from(std::env::var_os("TEST_TMPDIR").unwrap());
+        let path = tmp.join("volatile-status.txt");
+        std::fs::write(&path, "ROOT C:\\sdk\\\nVERSION 42\n").unwrap();
+        assert_eq!(
+            read_volatile_status(path).unwrap(),
+            [
+                ("ROOT".to_owned(), "C:\\sdk\\".to_owned()),
+                ("VERSION".to_owned(), "42".to_owned())
+            ]
+        );
     }
 
     #[test]
