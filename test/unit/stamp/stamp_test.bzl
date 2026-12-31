@@ -23,7 +23,7 @@ def _assert_not_stamped(env, action):
 
 def _assert_stamped(env, target, action, strip = False):
     assert_argv_contains(env, action, "--volatile-status-file")
-    assert_argv_contains(env, action, "bazel-out/volatile-status.txt")
+    assert_argv_contains_not(env, action, "bazel-out/volatile-status.txt")
     assert_argv_contains_not(env, action, "--stable-status-file")
     assert_argv_contains_not(env, action, "bazel-out/stable-status.txt")
     assert_argv_contains(env, action, "--resolved-env-file")
@@ -38,7 +38,11 @@ def _assert_stamped(env, target, action, strip = False):
     assert_argv_contains_not(env, resolvers[0], "--volatile-status-file")
     compile_inputs = [file.path for file in action.inputs.to_list()]
     resolver_inputs = [file.path for file in resolvers[0].inputs.to_list()]
-    asserts.true(env, "bazel-out/volatile-status.txt" in compile_inputs)
+    asserts.false(env, "bazel-out/volatile-status.txt" in compile_inputs)
+    (volatile,) = [a for a in target.actions if a.mnemonic == "TranslateBuildInfo"]
+    asserts.true(env, "bazel-out/volatile-status.txt" in [f.path for f in volatile.inputs.to_list()])
+    asserts.true(env, volatile.outputs.to_list()[0].path in compile_inputs)
+    asserts.true(env, any([f in volatile.inputs.to_list() for f in resolvers[0].outputs.to_list()]))
     asserts.false(env, "bazel-out/stable-status.txt" in compile_inputs)
     asserts.true(env, "bazel-out/stable-status.txt" in resolver_inputs)
     asserts.false(env, "bazel-out/volatile-status.txt" in resolver_inputs)

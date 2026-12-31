@@ -161,6 +161,10 @@ that affect how the tools pass paths to one another.
 - The compiler launcher must honor repeated `--env-file` arguments. A
   generated location from `rustc_env` can now arrive there. Reading
   only the launcher's own environment misses that value.
+- In `--resolve-stamp-env` mode, write the template requested by
+  `--volatile-template FILE`. Select volatile keys after applying file
+  overrides and stable stamps. The compiler still reads the resulting
+  values through `--volatile-status-file`.
 - Keep `--arg-file FILE` with any `--arg-file-out-dir FILE DIR` binding.
   Resolve `${out_dir}` for each file before merging its flags.
   `--out-dir` still describes the direct script. Select records in

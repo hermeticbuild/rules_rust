@@ -40,10 +40,16 @@ time for migration is reduced to 2 weeks.
 `rules_rust` support the current Bazel LTS at the time of a `rules_rust`
 release.
 
+Stamped compilations use Bazel's private `actions.transform_version_file`
+API to keep unused values such as `BUILD_TIMESTAMP` out of compiler cache
+keys. Bazel must allow the repository that provides `@rules_rust` to call
+this API, even with path mapping off. When the `rules_rs` extension supplies
+`@rules_rust`, this requires access for `rules_rs` at `rust/private`.
+
 [Path mapping](docs/src/path_mapping.md#requirements) has additional
-requirements on Bazel 9. Stamping needs the workspace status fix included
-in 9.4.0. Generated native toolchain paths can still require a patched
-Bazel on 9.4.0. See the [migration checklist](#upgrading-rust-rules-with-path-mapping)
+requirements on Bazel 9. Mapped, stamped builds need the workspace status
+fix included in 9.4.0. Generated native toolchain paths can still require a
+patched Bazel on 9.4.0. See the [migration checklist](#upgrading-rust-rules-with-path-mapping)
 even if you leave mapping off.
 
 Support for the current Bazel rolling release is on the best effort basis. If
