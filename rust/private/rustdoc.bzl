@@ -115,7 +115,8 @@ def rustdoc_compile_action(
     if hasattr(ctx.files, "markdown_css"):
         html_input_files.extend(ctx.files.markdown_css)
 
-    cc_toolchain, feature_configuration = find_cc_toolchain(ctx)
+    # rustdoc needs linker flags via cc_common.create_link_variables, which rejects instrumentation.
+    cc_toolchain, feature_configuration = find_cc_toolchain(ctx, extra_unsupported_features = ["fdo_instrument"])
     runtime_libs = get_cc_toolchain_runtime_libs(cc_toolchain, feature_configuration, crate_info.type)
 
     dep_info, build_info, _ = collect_deps(
