@@ -6,6 +6,7 @@ use tinyjson::JsonValue;
 pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut args = args;
     let mut output = None;
+    let mut template = None;
     let mut env_files = Vec::new();
     let mut declared_env = None;
     let mut ignored_keys = Vec::new();
@@ -16,6 +17,7 @@ pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> 
             .ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
             "--output" => output = Some(value),
+            "--volatile-template" => template = Some(value),
             "--declared-env-file" => declared_env = Some(value),
             "--env-file" => env_files.push(value),
             "--ignore-env-key" => ignored_keys.push(value),
@@ -37,22 +39,52 @@ pub(crate) fn resolve(args: impl Iterator<Item = String>) -> Result<(), String> 
     for key in ignored_keys {
         environment.remove(&key);
     }
-    let environment = resolve_environment(environment, stable.into_iter());
+    let (environment, volatile) = resolve_environment(environment, stable.into_iter());
+    if let Some(path) = template {
+        std::fs::write(path, volatile).map_err(|e| e.to_string())?;
+    }
     let output = output.ok_or("missing --output")?;
     std::fs::write(output, encode(environment)?).map_err(|e| e.to_string())
+}
+
+fn volatile_template(environment: &HashMap<String, String>) -> String {
+    // Unknown keys produce an identity mapping ("KEY {KEY}"). Only inspect
+    // the final environment, including values introduced by stable stamps.
+    let mut keys = std::collections::BTreeSet::new();
+    for value in environment.values() {
+        for tail in value.split('{').skip(1) {
+            // A nested substitution can create another key. For example,
+            // {{INNER}} becomes {name} when INNER is "name".
+            let Some((key, _)) = tail.split_once('}') else {
+                return "\nALL\n".into();
+            };
+            if !key.contains([' ', '\n']) {
+                keys.insert(key);
+            }
+        }
+    }
+    // _volatile_substitutions expands the final line to the complete
+    // status file when a per-key projection would lose information.
+    let mut template: String = keys
+        .into_iter()
+        .map(|key| format!("{key} {{{key}}}\n"))
+        .collect();
+    template.push_str("\nIF_COMPLEX\n");
+    template
 }
 
 fn resolve_environment(
     mut environment: HashMap<String, String>,
     mappings: impl Iterator<Item = (String, String)>,
-) -> HashMap<String, String> {
+) -> (HashMap<String, String>, String) {
     let original = environment.clone();
     substitute(&mut environment, mappings);
+    let template = volatile_template(&environment);
     // Keep the compiler action's own execution environment for unchanged keys.
     // In particular, remote executors can replace PATH with worker-local paths.
     // Serializing that environment here would leak this action's execroot.
     environment.retain(|key, value| original.get(key) != Some(value));
-    environment
+    (environment, template)
 }
 
 fn substitute(
@@ -154,12 +186,37 @@ mod tests {
     }
 
     #[test]
+    fn volatile_keys_are_selected_after_stable_substitution() {
+        let env = HashMap::from([(
+            "MARK".to_owned(),
+            "{STABLE_REF}:{LIVE}:{MISSING}".to_owned(),
+        )]);
+        let (_, template) = resolve_environment(
+            env,
+            std::iter::once((
+                "STABLE_REF".to_owned(),
+                "{BUILD_TIMESTAMP}/{LIVE}".to_owned(),
+            )),
+        );
+        assert_eq!(
+            template,
+            "BUILD_TIMESTAMP {BUILD_TIMESTAMP}\nLIVE {LIVE}\nMISSING {MISSING}\n\nIF_COMPLEX\n"
+        );
+    }
+
+    #[test]
+    fn nested_placeholders_need_the_ordered_status_file() {
+        let env = HashMap::from([("MARK".to_owned(), "{{INNER}}".to_owned())]);
+        assert_eq!(volatile_template(&env), "\nALL\n");
+    }
+
+    #[test]
     fn unchanged_values_are_not_overridden() {
         let original = HashMap::from([
             ("PATH".to_owned(), "${pwd}/tools".to_owned()),
             ("STAMP".to_owned(), "{STABLE_USED}".to_owned()),
         ]);
-        let resolved = resolve_environment(
+        let (resolved, _) = resolve_environment(
             original,
             [("STABLE_USED".to_owned(), "release".to_owned())]
                 .iter()
@@ -174,19 +231,19 @@ mod tests {
     #[test]
     fn unused_stamps_produce_an_empty_override() {
         let original = HashMap::from([("PATH".to_owned(), "${pwd}/tools".to_owned())]);
-        assert!(resolve_environment(
+        let (resolved, _) = resolve_environment(
             original,
             [("STABLE_UNUSED".to_owned(), "release".to_owned())]
                 .iter()
                 .cloned(),
-        )
-        .is_empty());
+        );
+        assert!(resolved.is_empty());
     }
 
     #[test]
     fn preserves_sequential_substitution_order() {
         let original = HashMap::from([("STAMP".to_owned(), "{FIRST}/{SECOND}".to_owned())]);
-        let resolved = resolve_environment(
+        let (resolved, _) = resolve_environment(
             original,
             [
                 ("FIRST".to_owned(), "{SECOND}".to_owned()),

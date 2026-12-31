@@ -40,6 +40,14 @@ time for migration is reduced to 2 weeks.
 `rules_rust` support the current Bazel LTS at the time of a `rules_rust`
 release.
 
+Stamped Rust compilations use Bazel's private `ctx.actions.transform_version_file`
+API to keep unused volatile values such as `BUILD_TIMESTAMP` out of the
+compiler's remote cache key. Bazel must allow the repository that supplies
+`@rules_rust//rust/private` to call this API. When the `rules_rs` extension
+provides `@rules_rust`, this requires access for `rules_rs` at `rust/private`,
+even with path mapping off. Custom implementations of `process_wrapper` must
+accept `--volatile-template` in `--resolve-stamp-env` mode.
+
 For stamped builds with `--experimental_output_paths=strip`, use Bazel 9.4.0
 or a build with the [workspace status fix](https://github.com/bazelbuild/bazel/pull/33156)
 backported, such as patched 9.3.3. Otherwise Bazel can mistake the status
