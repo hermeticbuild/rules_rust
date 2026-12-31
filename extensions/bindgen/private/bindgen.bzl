@@ -259,7 +259,7 @@ def _rust_bindgen_impl(ctx):
 
     output = ctx.outputs.out
 
-    cc_toolchain, feature_configuration = find_cc_toolchain(ctx = ctx)
+    cc_toolchain, feature_configuration = find_cc_toolchain(ctx, extra_unsupported_features = ["fdo_instrument"])
 
     tools = depset([clang_bin] if clang_bin else [], transitive = [cc_toolchain.all_files])
     args = ctx.actions.args()

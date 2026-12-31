@@ -1131,6 +1131,10 @@ rust_library = rule(
                 crates will instead use the `.rlib` file.
             """),
         ),
+        "source_normalizer": attr.label(
+            cfg = "exec",
+            executable = True,
+        ),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
