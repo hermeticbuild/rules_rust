@@ -25,7 +25,7 @@ rust_static_library(
 rust_static_library_without_process_wrapper(
     name = "allocator_library_without_process_wrapper",
     srcs = ["empty.rs"],
-    allocator_libraries = "@rules_rust//ffi/rs:empty_allocator_libraries",
+    allocator_libraries = "@rules_rust//ffi/rs:empty_allocator_libraries_without_process_wrapper",
     edition = "2021",
     tags = ["manual"],
 )

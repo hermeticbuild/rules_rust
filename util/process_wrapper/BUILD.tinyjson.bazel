@@ -1,10 +1,23 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
 # buildifier: disable=bzl-visibility
 load("@rules_rust//rust/private:rust.bzl", "rust_library_without_process_wrapper")
 
-rust_library_without_process_wrapper(
+rust_library(
     name = "tinyjson",
     srcs = glob(["src/*.rs"]),
-    allocator_libraries = "@rules_rust//ffi/rs:empty_allocator_libraries",
+    edition = "2018",
+    visibility = ["@rules_rust//cargo/private/cargo_build_script_runner:__pkg__"],
+)
+
+# The process wrapper links this one. The bootstrap toolchain can have another
+# version than the regular toolchain, so crates built with the regular toolchain
+# have to use `:tinyjson`.
+rust_library_without_process_wrapper(
+    name = "tinyjson_without_process_wrapper",
+    srcs = glob(["src/*.rs"]),
+    allocator_libraries = "@rules_rust//ffi/rs:empty_allocator_libraries_without_process_wrapper",
+    crate_name = "tinyjson",
     edition = "2018",
     # To ensure the process wrapper is produced deterministically
     # debug info, which is known to sometimes have host specific
@@ -15,8 +28,5 @@ rust_library_without_process_wrapper(
         "@platforms//os:windows": ["-Cstrip=debuginfo"],
         "//conditions:default": [],
     }),
-    visibility = [
-        "@rules_rust//cargo/private/cargo_build_script_runner:__pkg__",
-        "@rules_rust//util/process_wrapper:__pkg__",
-    ],
+    visibility = ["@rules_rust//util/process_wrapper:__pkg__"],
 )

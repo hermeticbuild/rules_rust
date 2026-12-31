@@ -55,6 +55,23 @@ def parse_env_strings(entries):
         env_vars[key] = val
     return env_vars
 
+def find_toolchain_type(ctx):
+    """Finds the type under which the current target resolved its rust toolchain.
+
+    Actions which run that toolchain have to be registered with this type, or
+    they fail with `--incompatible_auto_exec_groups`.
+
+    Args:
+        ctx (ctx): The ctx object for the current target.
+
+    Returns:
+        Label: The toolchain type.
+    """
+    bootstrap_toolchain_type = Label("//rust:bootstrap_toolchain_type")
+    if bootstrap_toolchain_type in ctx.toolchains:
+        return bootstrap_toolchain_type
+    return Label("//rust:toolchain_type")
+
 def find_toolchain(ctx):
     """Finds the first rust toolchain that is configured.
 
@@ -64,7 +81,7 @@ def find_toolchain(ctx):
     Returns:
         rust_toolchain: A Rust toolchain context.
     """
-    return ctx.toolchains[Label("//rust:toolchain_type")]
+    return ctx.toolchains[find_toolchain_type(ctx)]
 
 # A global kill switch to test without a cc toolchain present.
 _FORCE_DISABLE_CC_TOOLCHAIN = False

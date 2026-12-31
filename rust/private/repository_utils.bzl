@@ -575,10 +575,7 @@ clippy_toolchain(
     name = "{name}",
     clippy_driver = "{clippy_driver}",
     cargo_clippy = {cargo_clippy},
-    rust_toolchain = select({{
-        "@rules_rust//rust/private:bootstrapping": "{rust_toolchain}_bootstrap",
-        "//conditions:default": "{rust_toolchain}",
-    }}),
+    rust_toolchain = "{rust_toolchain}",
     visibility = ["//visibility:public"],
 )
 """
@@ -608,10 +605,7 @@ load("@rules_rust//rust:rustdoc_toolchain.bzl", "rustdoc_toolchain")
 rustdoc_toolchain(
     name = "{name}",
     rustdoc = "{rustdoc}",
-    rust_toolchain = select({{
-        "@rules_rust//rust/private:bootstrapping": "{rust_toolchain}_bootstrap",
-        "//conditions:default": "{rust_toolchain}",
-    }}),
+    rust_toolchain = "{rust_toolchain}",
     visibility = ["//visibility:public"],
 )
 """
@@ -651,22 +645,19 @@ def BUILD_for_toolchain(
         target_settings,
         target_compatible_with,
         exec_compatible_with):
-    variants = [("", [])]
+    variants = [("", toolchain_type)]
     if toolchain_type in ("@rules_rust//rust:toolchain", "@rules_rust//rust:toolchain_type"):
-        variants = [
-            ("", ["@rules_rust//rust/private:bootstrapped"]),
-            ("_bootstrap", ["@rules_rust//rust/private:bootstrapping"]),
-        ]
+        variants.append(("_bootstrap", "@rules_rust//rust:bootstrap_toolchain_type"))
     return "\n".join([
         _build_file_for_toolchain_template.format(
             name = name + suffix,
             exec_constraint_sets_serialized = json.encode(exec_compatible_with),
             target_constraint_sets_serialized = json.encode(target_compatible_with),
             toolchain = toolchain + suffix,
-            toolchain_type = toolchain_type,
-            target_settings = json.encode(settings + target_settings),
+            toolchain_type = variant_toolchain_type,
+            target_settings = json.encode(target_settings),
         )
-        for suffix, settings in variants
+        for suffix, variant_toolchain_type in variants
     ])
 
 def load_rust_analyzer(ctx, target_triple, version, iso_date):
