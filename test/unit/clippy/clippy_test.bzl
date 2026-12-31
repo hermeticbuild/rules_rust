@@ -208,6 +208,31 @@ clippy_aspect_config_test = make_clippy_aspect_unittest(
     },
 )
 
+RuleClippyConfigInfo = provider(
+    doc = "The `clippy_config` attribute of a rule.",
+    fields = {"clippy_config": "Target: The attribute's value, or None."},
+)
+
+def _rule_clippy_config_aspect_impl(_target, ctx):
+    return [RuleClippyConfigInfo(clippy_config = ctx.rule.attr.clippy_config)]
+
+_rule_clippy_config_aspect = aspect(
+    implementation = _rule_clippy_config_aspect_impl,
+)
+
+def _clippy_config_has_no_default_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    asserts.equals(env, None, target[RuleClippyConfigInfo].clippy_config)
+    return analysistest.end(env)
+
+# Only the Clippy aspects read the global setting. A rule that depends on it makes
+# every build load the package that holds the workspace's clippy.toml.
+clippy_config_has_no_default_test = analysistest.make(
+    _clippy_config_has_no_default_test_impl,
+    extra_target_under_test_aspects = [_rule_clippy_config_aspect],
+)
+
 def clippy_test_suite(name):
     """Entry-point macro called from the BUILD file.
 
@@ -274,6 +299,11 @@ def clippy_test_suite(name):
         target_under_test = Label("//test/clippy:ok_library"),
     )
 
+    clippy_config_has_no_default_test(
+        name = "clippy_config_has_no_default_test",
+        target_under_test = Label("//test/clippy:ok_library"),
+    )
+
     clippy_aspect_config_test(
         name = "clippy_aspect_global_config_test",
         expected_config = Label("//test/clippy/too_many_args:clippy.toml"),
@@ -309,6 +339,7 @@ def clippy_test_suite(name):
             ":clippy_aspect_with_output_diagnostics_test",
             ":clippy_aspect_with_dynamic_std_test",
             ":clippy_aspect_uses_dep_metadata_test",
+            ":clippy_config_has_no_default_test",
             ":clippy_aspect_global_config_test",
             ":clippy_aspect_per_crate_config_test",
             ":clippy_aspect_custom_crate_config_test",
