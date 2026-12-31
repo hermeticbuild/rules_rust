@@ -14,6 +14,7 @@ load("@rules_cc//cc:defs.bzl", "cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/toolchains:cc_toolchain_config_info.bzl", "CcToolchainConfigInfo")
 load("//cargo:defs.bzl", "cargo_build_script")
+load("//rust/platform:triple.bzl", "triple")
 
 _EXPECTED_CC_TOOLCHAIN_TOOLS = {
     "AR": "/usr/fake/ar",
@@ -169,7 +170,7 @@ def _test_cc_config_impl(ctx):
         target_system_name = "unknown",
         target_cpu = "unknown",
         target_libc = "unknown",
-        compiler = "unknown",
+        compiler = ctx.attr.compiler,
         abi_version = "unknown",
         abi_libc_version = "unknown",
         features = features,
@@ -181,6 +182,7 @@ test_cc_config = rule(
     implementation = _test_cc_config_impl,
     attrs = {
         "ar_path": attr.string(default = _EXPECTED_CC_TOOLCHAIN_TOOLS["AR"]),
+        "compiler": attr.string(default = "unknown"),
         "extra_ar_flags": attr.string_list(),
         "extra_cc_compile_flags": attr.string_list(),
         "extra_cxx_compile_flags": attr.string_list(),
@@ -190,13 +192,43 @@ test_cc_config = rule(
     provides = [CcToolchainConfigInfo],
 )
 
-def _with_extra_toolchains_transition_impl(_settings, attr):
-    return {"//command_line_option:extra_toolchains": attr.extra_toolchains}
+def _with_extra_toolchains_transition_impl(settings, attr):
+    return {
+        "//command_line_option:extra_toolchains": attr.extra_toolchains,
+        "//command_line_option:platforms": attr.platform or settings["//command_line_option:platforms"],
+    }
 
 with_extra_toolchains_transition = transition(
     implementation = _with_extra_toolchains_transition_impl,
-    inputs = [],
-    outputs = ["//command_line_option:extra_toolchains"],
+    inputs = ["//command_line_option:platforms"],
+    outputs = [
+        "//command_line_option:extra_toolchains",
+        "//command_line_option:platforms",
+    ],
+)
+
+def _msvc_rust_toolchain_impl(ctx):
+    base = ctx.attr.base[platform_common.ToolchainInfo]
+    fields = {name: getattr(base, name) for name in dir(base)}
+    fields.update(
+        target_abi = "msvc",
+        target_arch = "x86_64",
+        target_flag_value = "x86_64-pc-windows-msvc",
+        target_json = None,
+        target_os = "windows",
+        target_triple = triple("x86_64-pc-windows-msvc"),
+    )
+    return [platform_common.ToolchainInfo(**fields)]
+
+msvc_rust_toolchain = rule(
+    implementation = _msvc_rust_toolchain_impl,
+    doc = "The current Rust toolchain, reporting an `x86_64-pc-windows-msvc` target.",
+    attrs = {
+        "base": attr.label(
+            default = "//rust/toolchain:current_rust_toolchain",
+            cfg = "exec",
+        ),
+    },
 )
 
 DepActionsInfo = provider(
@@ -213,6 +245,7 @@ with_extra_toolchains = rule(
     implementation = _with_extra_toolchains_impl,
     attrs = {
         "extra_toolchains": attr.string_list(),
+        "platform": attr.string(),
         "target": attr.label(cfg = with_extra_toolchains_transition),
     },
 )
@@ -325,12 +358,14 @@ def cargo_build_script_with_extra_cc_compile_flags(
         *,
         name,
         ar_path = _EXPECTED_CC_TOOLCHAIN_TOOLS["AR"],
+        compiler = "unknown",
         extra_cc_compile_flags = ["-Wall"],
         extra_cxx_compile_flags = ["-fno-rtti"],
         extra_ar_flags = ["-x"],
         extra_include_paths = "",
         features = [],
-        legacy_cc_toolchain = False):
+        legacy_cc_toolchain = False,
+        msvc = False):
     """Produces a test cargo_build_script target that's set up to use a custom cc_toolchain with the extra_cc_compile_flags.
 
     This is achieved by creating a cascade of targets:
@@ -342,6 +377,7 @@ def cargo_build_script_with_extra_cc_compile_flags(
     Args:
       name: The name of the test target.
       ar_path: The archiver path for the cc_toolchain.
+      compiler: The `compiler` the cc_toolchain reports.
       extra_cc_compile_flags: Extra C/C++ args for the cc_toolchain.
       extra_cxx_compile_flags: Extra C++-specific args for the cc_toolchain.
       extra_ar_flags: Extra archiver args for the cc_toolchain.
@@ -349,11 +385,13 @@ def cargo_build_script_with_extra_cc_compile_flags(
       features: Features enabled on the build script.
       legacy_cc_toolchain: Enables legacy tool_path configuration of the cc
         cc toolchain.
+      msvc: Builds for `x86_64-pc-windows-msvc` instead of the host.
     """
 
     test_cc_config(
         name = "%s/cc_toolchain_config" % name,
         ar_path = ar_path,
+        compiler = compiler,
         extra_cc_compile_flags = extra_cc_compile_flags,
         extra_cxx_compile_flags = extra_cxx_compile_flags,
         extra_ar_flags = extra_ar_flags,
@@ -386,7 +424,10 @@ def cargo_build_script_with_extra_cc_compile_flags(
     )
     with_extra_toolchains(
         name = name,
-        extra_toolchains = ["//%s:%s/test_cc_toolchain" % (native.package_name(), name)],
+        extra_toolchains = ["//%s:%s/test_cc_toolchain" % (native.package_name(), name)] + (
+            ["//cargo/tests/cargo_build_script/cc_args_and_env:msvc_rust_toolchain"] if msvc else []
+        ),
+        platform = "//cargo/tests/cargo_build_script/cc_args_and_env:windows_msvc" if msvc else "",
         target = "%s/cargo_build_script_impl" % name,
         tags = ["manual"],
     )
@@ -591,6 +632,32 @@ def clang_cl_paths_absolute_test(name):
             "/clang:/vfsoverlay:/test/absolute/libraries.yaml",
             "/clang:/LIBPATH:/test/absolute/lib",
         ],
+    )
+
+def clang_cl_file_prefix_map_test(name):
+    cargo_build_script_with_extra_cc_compile_flags(
+        name = "%s/cargo_build_script" % name,
+        compiler = "clang-cl",
+        msvc = True,
+    )
+    cc_args_and_env_analysis_test(
+        name = name,
+        target_under_test = "%s/cargo_build_script" % name,
+        expected_cflags = ["-Wall", "/clang:-ffile-prefix-map=${pwd}=."],
+        expected_cxxflags = ["-fno-rtti", "/clang:-ffile-prefix-map=${pwd}=."],
+    )
+
+def msvc_cl_no_file_prefix_map_test(name):
+    cargo_build_script_with_extra_cc_compile_flags(
+        name = "%s/cargo_build_script" % name,
+        compiler = "msvc-cl",
+        msvc = True,
+    )
+    cc_args_and_env_analysis_test(
+        name = name,
+        target_under_test = "%s/cargo_build_script" % name,
+        forbidden_cflags = ["/clang:-ffile-prefix-map=${pwd}=."],
+        forbidden_cxxflags = ["/clang:-ffile-prefix-map=${pwd}=."],
     )
 
 def isystem_relative_test(name):

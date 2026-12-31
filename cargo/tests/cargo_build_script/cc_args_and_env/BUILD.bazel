@@ -3,6 +3,7 @@ load(
     "bindir_absolute_test",
     "bindir_malformed_missing_value_test",
     "bindir_relative_test",
+    "clang_cl_file_prefix_map_test",
     "clang_cl_paths_absolute_test",
     "clang_cl_paths_relative_test",
     "direct_libs_absolute_test",
@@ -25,6 +26,8 @@ load(
     "libpath_relative_test",
     "libpath_separated_relative_test",
     "libtool_fallback_test",
+    "msvc_cl_no_file_prefix_map_test",
+    "msvc_rust_toolchain",
     "resource_dir_absolute_test",
     "resource_dir_relative_test",
     "sysroot_absolute_test",
@@ -63,6 +66,35 @@ bindir_malformed_missing_value_test(name = "bindir_malformed_missing_value_test"
 clang_cl_paths_relative_test(name = "clang_cl_paths_relative_test")
 
 clang_cl_paths_absolute_test(name = "clang_cl_paths_absolute_test")
+
+clang_cl_file_prefix_map_test(name = "clang_cl_file_prefix_map_test")
+
+msvc_cl_no_file_prefix_map_test(name = "msvc_cl_no_file_prefix_map_test")
+
+constraint_setting(name = "msvc_target")
+
+constraint_value(
+    name = "msvc_target_enabled",
+    constraint_setting = ":msvc_target",
+)
+
+platform(
+    name = "windows_msvc",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:windows",
+        ":msvc_target_enabled",
+    ],
+)
+
+msvc_rust_toolchain(name = "msvc_rust_toolchain_impl")
+
+toolchain(
+    name = "msvc_rust_toolchain",
+    target_compatible_with = [":msvc_target_enabled"],
+    toolchain = ":msvc_rust_toolchain_impl",
+    toolchain_type = "//rust:toolchain_type",
+)
 
 fsanitize_ignorelist_absolute_test(name = "fsanitize_ignorelist_absolute_test")
 
