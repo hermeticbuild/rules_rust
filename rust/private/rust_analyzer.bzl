@@ -302,6 +302,11 @@ def _create_single_crate(ctx, attrs, info):
                 _WORKSPACE_TEMPLATE + src_map[info.crate.root.short_path].dirname,
                 path_prefix + info.crate.root.dirname,
             ])
+        else:
+            # A root that is not a copy of a source file, e.g. rust_prost_library's lib.rs.
+            # rust-analyzer only loads files under include_dirs, and the package dir added
+            # below is in the workspace, not the output tree.
+            crate["source"]["include_dirs"].append(path_prefix + info.crate.root.dirname)
 
     # Ensure workspace crates in the same Bazel package share one source root.
     #
