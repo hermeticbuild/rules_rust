@@ -1758,6 +1758,8 @@ def construct_arguments(
         dep_info,
         force_all_deps_direct,
         use_metadata,
+        # The process wrapper takes files on Windows.
+        name_libraries = toolchain.exec_triple.system == "windows" and not toolchain._bootstrapping,
     )
 
     needs_extern_proc_macro_flag = _is_proc_macro(crate_info) and crate_info.edition != "2015"
@@ -3635,7 +3637,7 @@ def _get_dir_names(files):
         dirs[f.dirname] = None
     return dirs.keys()
 
-def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_metadata = False):
+def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_metadata = False, name_libraries = False):
     """Adds link flags to an Args object reference
 
     Args:
@@ -3644,6 +3646,8 @@ def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_meta
         force_all_deps_direct (bool, optional): Whether to pass the transitive rlibs with --extern
             to the commandline as opposed to -L.
         use_metadata (bool, optional): Build command line arguments using metadata for crates that provide it.
+        name_libraries (bool, optional): Pass `-Ldependency` each library the action has as an input,
+            for the process wrapper to gather, not the directories they are in.
     """
 
     direct_crates = depset(
@@ -3655,6 +3659,13 @@ def add_crate_link_flags(args, dep_info, force_all_deps_direct = False, use_meta
 
     crate_to_link_flags = _crate_to_link_flag_metadata if use_metadata else _crate_to_link_flag
     args.add_all(direct_crates, uniquify = True, map_each = crate_to_link_flags)
+
+    if name_libraries:
+        args.add_all(
+            dep_info.transitive_metadata_outputs if use_metadata else dep_info.transitive_crate_outputs,
+            format_each = "-Ldependency=%s",
+        )
+        return
 
     args.add_all(
         dep_info.transitive_crate_outputs,

@@ -170,6 +170,41 @@ fn get_dependency_search_paths_from_args(
 }
 
 #[cfg(windows)]
+fn add_to_unified_dir(
+    src: &Path,
+    unified_dir: &Path,
+    seen: &mut HashSet<String>,
+) -> Result<(), ProcessWrapperError> {
+    let file_name = src.file_name().unwrap_or_default();
+    if !seen.insert(file_name.to_string_lossy().to_ascii_lowercase()) {
+        return Ok(());
+    }
+
+    let dest = unified_dir.join(file_name);
+    match fs::hard_link(src, &dest) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            debug_log!(
+                "failed to hardlink {} to {} ({}), falling back to copy",
+                src.display(),
+                dest.display(),
+                err
+            );
+            fs::copy(src, &dest).map_err(|copy_err| {
+                ProcessWrapperError(format!(
+                    "unable to copy {} into unified dependency dir {}: {}",
+                    src.display(),
+                    dest.display(),
+                    copy_err
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn consolidate_dependency_search_paths(
     args: &[String],
 ) -> Result<(Vec<String>, Option<PathBuf>), ProcessWrapperError> {
@@ -203,6 +238,19 @@ fn consolidate_dependency_search_paths(
 
     let mut seen = HashSet::new();
     for path in dependency_paths {
+        // rules_rust names the libraries themselves: other actions replace files in their
+        // directories at any time.
+        if path.is_file() {
+            // For a dylib crate, rustc links the import library beside the DLL. The action
+            // that wrote the DLL wrote both.
+            let import_library = path.with_extension("dll.lib");
+            if path.extension().is_some_and(|e| e == "dll") && import_library.is_file() {
+                add_to_unified_dir(&import_library, &unified_dir, &mut seen)?;
+            }
+            add_to_unified_dir(&path, &unified_dir, &mut seen)?;
+            continue;
+        }
+
         let entries = fs::read_dir(&path).map_err(|e| {
             ProcessWrapperError(format!(
                 "unable to read dependency search path {}: {}",
@@ -219,9 +267,7 @@ fn consolidate_dependency_search_paths(
                     e
                 ))
             })?;
-            let file_name = entry.file_name();
-            let file_name_lower = file_name.to_string_lossy().to_ascii_lowercase();
-            if !is_crate_search_artifact(&file_name_lower) {
+            if !is_crate_search_artifact(&entry.file_name().to_string_lossy()) {
                 continue;
             }
 
@@ -236,32 +282,7 @@ fn consolidate_dependency_search_paths(
                 continue;
             }
 
-            if !seen.insert(file_name_lower) {
-                continue;
-            }
-
-            let dest = unified_dir.join(&file_name);
-            let src = entry.path();
-            match fs::hard_link(&src, &dest) {
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => {
-                    debug_log!(
-                        "failed to hardlink {} to {} ({}), falling back to copy",
-                        src.display(),
-                        dest.display(),
-                        err
-                    );
-                    fs::copy(&src, &dest).map_err(|copy_err| {
-                        ProcessWrapperError(format!(
-                            "unable to copy {} into unified dependency dir {}: {}",
-                            src.display(),
-                            dest.display(),
-                            copy_err
-                        ))
-                    })?;
-                }
-            }
+            add_to_unified_dir(&entry.path(), &unified_dir, &mut seen)?;
         }
     }
 
@@ -605,6 +626,41 @@ mod test {
                 file_name
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_consolidate_takes_only_the_named_libraries() {
+        let deps = PathBuf::from("consolidate_test_deps");
+        fs::create_dir_all(&deps).unwrap();
+        for file_name in [
+            "liba-1.rlib",
+            "b-2.dll",
+            "b-2.dll.lib",
+            // Another action's output, which it can replace at any time.
+            "libother-3.rlib",
+        ] {
+            fs::write(deps.join(file_name), file_name).unwrap();
+        }
+
+        let args = ["liba-1.rlib", "b-2.dll"]
+            .map(|file_name| format!("-Ldependency={}", deps.join(file_name).display()));
+        let (args, unified_dir) = consolidate_dependency_search_paths(&args).unwrap();
+        let unified_dir = unified_dir.unwrap();
+        assert_eq!(args, [format!("-Ldependency={}", unified_dir.display())]);
+
+        let mut file_names: Vec<_> = fs::read_dir(&unified_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        file_names.sort();
+        assert_eq!(file_names, ["b-2.dll", "b-2.dll.lib", "liba-1.rlib"]);
+
+        let missing = format!("-Ldependency={}", deps.join("libmissing-4.rlib").display());
+        assert!(consolidate_dependency_search_paths(&[missing]).is_err());
+
+        fs::remove_dir_all(&unified_dir).unwrap();
+        fs::remove_dir_all(&deps).unwrap();
     }
 
     fn parse_json(json_str: &str) -> Result<JsonValue, String> {

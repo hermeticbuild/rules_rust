@@ -1,0 +1,3 @@
+load(":windows_dependency_flags_test.bzl", "windows_dependency_flags_test_suite")
+
+windows_dependency_flags_test_suite(name = "windows_dependency_flags_test_suite")
